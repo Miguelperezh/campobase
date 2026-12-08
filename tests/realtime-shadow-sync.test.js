@@ -10,7 +10,7 @@ test('Realtime se añade como segunda vía sin retirar los respaldos actuales', 
   assert.match(firebase, /sdk\.onSnapshot\(target/);
   assert.match(firebase, /listen\(store, storeCollection\(access\.teamId, store\)\)/);
   assert.match(app, /ensureRealtimeSubscription/);
-  assert.match(app, /if \(!document\.hidden && !realtimeSubscriptionActive\) synchronizeCloud\(\)\.catch\(handleError\);\s*\}, 60000\)/);
+  assert.match(app, /if \(!realtimeSubscriptionActive \|\| !state\.cloudConnected \|\| state\.cloudError \|\| pending\)\s*\{\s*scheduleRealtimeCloudSync\(\);\s*\}\s*\}, 60000\)/);
   assert.match(app, /setInterval\(\(\) => pollLiveState\(\)\.catch\(handleError\),\s*1000\)/);
 });
 

@@ -2012,3 +2012,7 @@ Las antiguas rutas de maqueta y validación se retiraron del sitio oficial. Sus 
 ## SDD066 — Acceso y sincronización tras migrar a Firebase
 
 La identidad que autoriza Firebase se distingue del identificador local del titular. Conservar su base original tras verificar equipo, rol y vínculo. El delegado tiene base independiente y su réplica se limita a los permisos vigentes. La demo conserva su ámbito temporal. Guardar primero en IndexedDB, conservar los borrados confirmados y fusionar cambios sin reemplazar los del otro dispositivo. Vincular Modo Campo al mismo adaptador. Consultar specs/066-firebase-pin-sincronizacion antes de publicar. La prueba aislada usa datos ficticios. La verificación con el Firebase real y la suite completa son condiciones de publicación.
+
+### SDD066 — Recuperación de cobertura
+
+Un aviso recibido durante una descarga requiere una nueva comprobación cuando termina la lectura anterior. Agrupar avisos y comprobar la misma cuenta, base, PIN y rol después de esperar. Al recuperar cobertura o volver al primer plano, sincronizar con la cola local intacta. Reintentar en primer plano si falla la conexión o quedan cambios por enviar. Mantener el proyecto en Spark. Verificar con dos perfiles ficticios, una descarga retenida y reapertura sin red. Detalles en specs/066-firebase-pin-sincronizacion.

@@ -69,11 +69,19 @@ try {
 
   await page.evaluate(async () => {
     const db = await import('./js/db.js');
+    const { setBoundSaasUserId } = await import('./js/auth-manager.js');
+    const { hashPin } = await import('./js/domain.js');
+    const user = '10000000-0000-4000-8000-000000000001';
+    setBoundSaasUserId(user);
+    db.configureRealDatabase();
     db.configureCloudStore(null);
     const app = window.__campobase;
     app.applyRole('owner');
     sessionStorage.setItem('campobase.sessionRole', 'owner');
-    const settings = { ...structuredClone(app.state.settings), id: 'main', teamName: 'Equipo sintético de arranque', startupMarker: 'warm-cache-fixture', theme: { btnBg: '#13579b', btnInk: '#fff1ed', accentColor: '#13579b' } };
+    sessionStorage.setItem('campobase.saasActiveBrowserSession', user);
+    const pinSalt = 'fixture-account';
+    const ownerPinHash = await hashPin('8652', pinSalt);
+    const settings = { ...structuredClone(app.state.settings), id: 'main', pinSalt, ownerPinHash, teamName: 'Equipo sintético de arranque', startupMarker: 'warm-cache-fixture', theme: { btnBg: '#13579b', btnInk: '#fff1ed', accentColor: '#13579b' } };
     await db.putBatch({ settings: [settings, { id: 'startup-session', recordType: 'trainingSession', name: 'Sesión sintética conservada', date: '2026-11-19', time: '17:00', pitch: 'Campo sintético', completed: true, attendanceTaken: true, targetDuration: 60, blocks: [] }], players: [{ id: 'startup-player', name: 'Jugador sintético conservado', number: 99, positions: ['Central'], totalMinutes: 0, seasonMinutes: {}, preseasonMinutes: {}, ratingHistory: [], minuteReasons: [] }] });
     localStorage.setItem('campobase.mobile-startup-marker', 'do-not-reset');
     await app.refresh(true);
@@ -119,23 +127,9 @@ try {
   assert.ok(actualServerDelayMs >= 4900, 'server delay injection was not applied');
   await context.setOffline(true);
   const offline = await measureReopen('warm-cache / offline');
-  // Exercise the real returning-account PIN form with a populated, isolated
-  // account database and zero connectivity. The first scenario uses legacy data.
-  await page.evaluate(async () => {
-    const db = await import('./js/db.js');
-    const { setBoundSaasUserId } = await import('./js/auth-manager.js');
-    const { hashPin } = await import('./js/domain.js');
-    const user = '10000000-0000-4000-8000-000000000001';
-    setBoundSaasUserId(user);
-    db.configureRealDatabase();
-    db.configureCloudStore(null);
-    const pinSalt = 'fixture-account';
-    const ownerPinHash = await hashPin('8652', pinSalt);
-    const delegatePinHash = await hashPin('3791', pinSalt);
-    await db.putBatch({ settings: [{ id: 'main', teamName: 'Cuenta de prueba móvil', pinSalt, ownerPinHash, delegatePinHash }], players: [{ id: 'own-player', name: 'De este equipo', number: 7 }] });
-    sessionStorage.setItem('campobase.sessionRole', 'owner');
-    localStorage.setItem('campobase.lastAuthRole', 'owner');
-  });
+  // The warm cache also supports the real PIN form for a previously
+  // authorized owner when there is no active browser session.
+  await page.evaluate(() => sessionStorage.removeItem('campobase.saasActiveBrowserSession'));
   await page.reload({ waitUntil: 'commit' });
   const pin = page.locator('#auth-form [name="pin"]');
   await pin.waitFor({ state: 'visible', timeout: 4000 });
@@ -143,7 +137,7 @@ try {
   await pin.fill('8652');
   await page.locator('#auth-submit-btn').click();
   await page.waitForFunction(() => window.__campobase?.state.role === 'owner' && !document.querySelector('#auth-dialog')?.open, null, { timeout: 4000 });
-  assert.equal(await page.evaluate(() => window.__campobase.state.settings.teamName), 'Cuenta de prueba móvil');
+  assert.equal(await page.evaluate(() => window.__campobase.state.settings.teamName), 'Equipo sintético de arranque');
   const ownerPinMs = Date.now() - pinStart;
   assert.equal(await page.evaluate(() => navigator.onLine), false);
   assert.deepEqual(errors, []);

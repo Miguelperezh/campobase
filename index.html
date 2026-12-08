@@ -102,7 +102,7 @@
 <body class="auth-locked">
   <header class="topbar" id="cbx-header">
     <div class="topbar-brand" id="cbx-header-brand"><img src="icons/escudo.png" alt="Escudo C.F. Unión Viera" class="club-crest" id="topbar-club-crest"><div><p class="eyebrow">Gestión de equipo</p><h1 id="topbar-team-name">CampoBase</h1></div></div>
-    <div class="status" id="cbx-header-actions"><strong id="active-format" class="format-badge">F7 · 7 en campo · 70 min</strong><span id="role-label"></span><span id="network-dot" aria-hidden="true"></span><span id="network-label"></span><span id="build-label" title="Versión de CampoBase">v20261208-firebase-6</span><button type="button" id="topbar-quick-color-btn" class="topbar-gear-btn" title="Personalizar colores de la aplicación" aria-label="Personalizar colores">⚙️</button><button id="logout" class="secondary compact" type="button">Cerrar sesión</button></div>
+    <div class="status" id="cbx-header-actions"><strong id="active-format" class="format-badge">F7 · 7 en campo · 70 min</strong><span id="role-label"></span><span id="network-dot" aria-hidden="true"></span><span id="network-label"></span><span id="build-label" title="Versión de CampoBase">v20261208-firebase-7</span><button type="button" id="topbar-quick-color-btn" class="topbar-gear-btn" title="Personalizar colores de la aplicación" aria-label="Personalizar colores">⚙️</button><button id="logout" class="secondary compact" type="button">Cerrar sesión</button></div>
   </header>
   <header id="cb-delegate-topbar" class="cb-delegate-topbar" aria-label="Cabecera del delegado">
     <div class="cb-delegate-topbar-info">
@@ -1670,7 +1670,7 @@
   <script>
     // CampoBase background worker updater. Show local data before downloading
     // the next offline build; retain an emergency check if app startup fails.
-    window.__CAMPOBASE_BUILD = '20261208-firebase-6';
+    window.__CAMPOBASE_BUILD = '20261208-firebase-7';
     const localWorkerPreview = ['localhost', '127.0.0.1', '0.0.0.0'].includes(location.hostname)
       || location.hostname.endsWith('.local') || location.hostname.startsWith('192.168.') || location.hostname.startsWith('10.');
     if ('serviceWorker' in navigator && !window.__CAMPOBASE_READONLY_PREVIEW && !localWorkerPreview) {
@@ -1688,7 +1688,7 @@
         const scope = new URL('./', location.href).href;
         navigator.serviceWorker.getRegistration(scope).then((existing) => {
           if (existing?.scope === scope && existing.active) return existing.update();
-          return navigator.serviceWorker.register('./sw.js?v=20261208-firebase-6');
+          return navigator.serviceWorker.register('./sw.js?v=20261208-firebase-7');
         }).then((registration) => {
             if (registration.waiting && !window.__campobase?.state?.role) registration.waiting.postMessage({ type: 'SKIP_WAITING' });
           }).catch(() => {});
@@ -1716,7 +1716,7 @@
       });
     }
   </script>
-  <script type="module" src="js/app.js?v=20261208-firebase-6"></script>
+  <script type="module" src="js/app.js?v=20261208-firebase-7"></script>
   <script type="module" src="js/redesign-nav.js?v=20261024-pilot-flows-1"></script>
   <script>
     // Salvavidas del arranque: CampoBase no puede quedar abierto sin un rol activo.

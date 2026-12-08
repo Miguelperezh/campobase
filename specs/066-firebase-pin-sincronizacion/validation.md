@@ -9,3 +9,11 @@ La prueba `tests/browser-firebase-pin-sync.mjs` usa dos perfiles de Chrome de 39
 Las pruebas de acceso y sincronización ahora ejecutan el adaptador de Firebase y el flujo de PIN vigente. Incluyen carreras de autenticación y de lectura, cambio de revisión y de equipo, permisos y aislamiento de los datos privados. El simulador de reglas autorizó leer ajustes y crear una asistencia ficticia con la identidad técnica del titular. Esa simulación no escribe documentos.
 
 El titular introdujo su PIN en una comprobación local de solo lectura el 8 de diciembre. Firebase reconoció el equipo y devolvió 15 jugadores, 29 partidos, 15 convocatorias, 48 asistencias y 71 ajustes, entrenamientos y fichas del cuerpo técnico en 2,395 s. La comprobación no modificó registros ni copias de seguridad. Tras publicar debe comprobarse la convergencia real del ordenador y el móvil.
+
+## Cuerpo técnico y recuperación de cobertura
+
+El 8 de diciembre Firebase y CampoBase en el ordenador mostraron la misma ficha activa del segundo entrenador y una copia de la foto del titular idéntica carácter por carácter. Miguel confirmó que en su móvil aparecieron las sesiones, asistencias y más tarde la foto y el segundo entrenador. Las comprobaciones en Firebase fueron lecturas.
+
+La prueba en Chrome a 390 px retuvo una lectura tras capturar el estado anterior del cuerpo técnico. Otro perfil publicó un cambio mientras la lectura seguía retenida. En firebase-6 la actualización de la ficha no llegó después de liberar esa lectura. En firebase-7 la misma prueba verificó que el aviso provoca otra descarga y que la vista abierta cambia automáticamente. También verificó la reapertura del titular con una asistencia pendiente, su envío al recuperar conexión y la recepción automática de ambas fichas en Equipo. El backend de esa prueba es simulado.
+
+La prueba independiente de la caché instalada en Chrome a 390 px abrió en 151 ms con la red desactivada y en 223 ms con el servidor demorado 5 s. Cargó 140 módulos desde el trabajador de servicio, conservó los datos y el tema, y volvió a abrir con el PIN titular sin conexión. No hubo escrituras externas ni errores de página. La suite local completó 1002 pruebas.

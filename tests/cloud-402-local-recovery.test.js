@@ -32,5 +32,5 @@ test('la interfaz avisa de cuota restringida y sigue refrescando datos locales r
 
 test('se mantienen los respaldos de sincronización actuales', () => {
   assert.match(app, /setInterval\(\(\) => pollLiveState\(\)\.catch\(handleError\),\s*1000\)/);
-  assert.match(app, /if \(!document\.hidden && !realtimeSubscriptionActive\) synchronizeCloud\(\)\.catch\(handleError\);\s*\}, 60000\)/);
+  assert.match(app, /if \(!realtimeSubscriptionActive \|\| !state\.cloudConnected \|\| state\.cloudError \|\| pending\)\s*\{\s*scheduleRealtimeCloudSync\(\);\s*\}\s*\}, 60000\)/);
 });
