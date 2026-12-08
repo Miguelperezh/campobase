@@ -546,7 +546,7 @@ export function createFirebaseCloudStore({
     if (access.delegate) throw new Error('Solo el entrenador puede cambiar los vídeos.');
     if (!videoGateway?.upload) {
       throw codedError(
-        'Firebase Spark no incluye Cloud Storage. Los vídeos subidos necesitan el gateway gratuito de Cloudflare Worker + R2; el catálogo de GitHub Releases no se ve afectado.',
+        'Los vídeos subidos están desactivados; el catálogo de GitHub Releases no se ve afectado.',
         'CAMPOBASE_VIDEO_BACKEND_REQUIRED',
       );
     }
@@ -558,7 +558,7 @@ export function createFirebaseCloudStore({
     if (access.delegate) throw new Error('Solo el entrenador puede cambiar los vídeos.');
     if (!videoGateway?.remove) {
       throw codedError(
-        'Firebase Spark no incluye Cloud Storage. Los vídeos subidos necesitan el gateway gratuito de Cloudflare Worker + R2.',
+        'Los vídeos subidos están desactivados.',
         'CAMPOBASE_VIDEO_BACKEND_REQUIRED',
       );
     }

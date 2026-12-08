@@ -150,9 +150,9 @@ function initializeCloudUi() {
   uiInitialized = true;
   void import('./cloud-ui-bootstrap.js?v=20261022-pilot-safety-1')
     .catch(error => console.warn('No se pudieron cargar las ayudas de pantalla:', error));
-  void import('./saas-session-guard.js?v=20261208-firebase-3')
+  void import('./saas-session-guard.js?v=20261208-firebase-5')
     .then(({ guardSaasSession }) => guardSaasSession(client))
-    .then(() => import('./saas-auth-ui-v2.js?v=20261208-firebase-3'))
+    .then(() => import('./saas-auth-ui-v2.js?v=20261208-firebase-5'))
     .then(({ initSaasAuth }) => initSaasAuth(client))
     .then(() => import('./legacy-data-link-guard.js?v=1'))
     .then(({ initLegacyDataLinkGuard }) => initLegacyDataLinkGuard())

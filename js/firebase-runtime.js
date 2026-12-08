@@ -14,9 +14,9 @@ import {
   updateFirebasePassword,
   waitForFirebaseUser,
 } from './firebase-browser.js';
-import { CAMPOBASE_FEATURES, FIREBASE_CONFIG, workerRequiredError } from './firebase-config.js';
+import { CAMPOBASE_FEATURES, FIREBASE_CONFIG, PIN_IDENTITIES, workerRequiredError } from './firebase-config.js';
 
-export { CAMPOBASE_FEATURES, FIREBASE_CONFIG, workerRequiredError };
+export { CAMPOBASE_FEATURES, FIREBASE_CONFIG, PIN_IDENTITIES, workerRequiredError };
 
 let cloudStorePromise = null;
 let contextCache = null;
@@ -71,14 +71,16 @@ async function setDocData(path, data, merge = true) {
 export async function fetchTeamContext({ force = false } = {}) {
   const user = await waitForUser();
   if (!user) return null;
-  if (!force && contextCache?.userId === user.uid) return contextCache;
+  if (!force && contextCache?.authUid === user.uid) return contextCache;
   const profile = await docData(['users', user.uid]);
   const teamId = profile?.teamId || null;
   let team = null;
   if (teamId) team = await docData(['teams', teamId]);
   const role = team?.memberRoles?.[user.uid] || profile?.role || null;
   contextCache = {
-    userId: user.uid,
+    userId: profile?.pinOwnerUid || user.uid,
+    authUid: user.uid,
+    pinRole: profile?.pinRole || null,
     email: user.email || profile?.email || '',
     teamId,
     ownerUserId: team?.ownerUid || null,
@@ -205,4 +207,54 @@ export async function initFirebaseCampoBase({ configureCloudStore, configureUser
     onUser?.(nextUser, nextUser ? await fetchTeamContext().catch(() => null) : null);
   });
   return { store, user, unsubscribe };
+}
+
+// Original PIN-only entry without any extra backend. The derived value is
+// SHA-256(`${salt}:${pin}`), exactly the original hashPin(); each technical
+// identity's Firebase Auth password is the migrated hash, set server-side.
+// Neither PIN nor hash is in the client. Wrong PIN = failed Auth sign-in
+// (rate-limited by Google). Demo signs in only to verify, then signs out
+// and opens the isolated local demo, as before.
+async function derivePinPassword(pin, salt) {
+  const bytes = new TextEncoder().encode(`${salt}:${pin}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function signInWithPinIdentity(pin, requestedRole = 'auto') {
+  const cleanPin = String(pin || '').trim();
+  const candidates = [
+    { role: 'owner', email: PIN_IDENTITIES.ownerEmail, salt: PIN_IDENTITIES.pinSalt },
+    { role: 'delegate', email: PIN_IDENTITIES.delegateEmail, salt: PIN_IDENTITIES.pinSalt },
+    { role: 'demo', email: PIN_IDENTITIES.demoEmail, salt: PIN_IDENTITIES.demoPinSalt },
+  ].filter(c => requestedRole === 'auto' || c.role === requestedRole);
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const password = await derivePinPassword(cleanPin, candidate.salt);
+      const credential = await signInWithEmail(FIREBASE_CONFIG, candidate.email, password);
+      contextCache = null;
+      if (candidate.role === 'demo') {
+        await signOut();
+        return { role: 'demo' };
+      }
+      const context = await fetchTeamContext({ force: true });
+      if (!context?.teamId || context.accessState === 'pending') {
+        await signOut();
+        throw new Error('PIN incorrecto.');
+      }
+      return {
+        role: candidate.role,
+        user: credential.user,
+        teamId: context.teamId,
+        ownerUserId: context.ownerUserId,
+      };
+    } catch (error) {
+      if (/too-many-requests/.test(error?.code || '')) {
+        throw new Error('Demasiados intentos. Espera unos minutos y vuelve a intentarlo.');
+      }
+      lastError = error;
+    }
+  }
+  throw new Error('PIN incorrecto. Comprueba que estás usando el PIN de CampoBase de esta cuenta.');
 }

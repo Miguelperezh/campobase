@@ -257,16 +257,30 @@ function rememberBlock(context) {
 
 function shellMarkup() {
   return `
-    <div id="saas-auth-shell">
+    <div id="saas-auth-shell" class="hidden">
       <div class="cb-auth-tabs" role="tablist" aria-label="Acceso">
-        <button type="button" id="saas-tab-login" class="secondary cb-auth-tab active" role="tab" aria-selected="true">Iniciar sesión</button>
+        <button type="button" id="saas-tab-pin" class="secondary cb-auth-tab hidden" role="tab" aria-selected="false">PIN</button>
+        <button type="button" id="saas-tab-login" class="secondary cb-auth-tab" role="tab" aria-selected="false">Iniciar sesión</button>
         <button type="button" id="saas-tab-register" class="secondary cb-auth-tab" role="tab" aria-selected="false">Crear cuenta</button>
         <button type="button" id="saas-tab-plans" class="secondary cb-auth-tab" role="tab" aria-selected="false">Planes</button>
       </div>
 
-      <form id="saas-login-form" class="cb-auth-pane">
+      <form id="saas-pin-form" class="cb-auth-pane hidden">
+        <h2>Acceso a CampoBase</h2>
+        <p class="meta">Introduce tu PIN de acceso.</p>
+        <label>PIN de Migue, delegado o demo
+          <input name="pin" type="password" inputmode="numeric" minlength="4" maxlength="8" autocomplete="current-password" placeholder="PIN de 4 cifras" required autofocus>
+        </label>
+        <p id="saas-pin-message" class="cb-auth-message error" role="alert"></p>
+        <div class="cb-auth-actions">
+          <button class="primary" type="submit">Entrar</button>
+          <button type="button" id="saas-pin-demo-btn" class="secondary">Modo Demo</button>
+        </div>
+      </form>
+
+      <form id="saas-login-form" class="cb-auth-pane hidden">
         <h2>Iniciar sesión</h2>
-        <p class="meta">Entra con el correo y la contraseña de tu cuenta de CampoBase. En un dispositivo nuevo no se entra solo con PIN.</p>
+        <p class="meta">Entra con el correo y la contraseña de tu cuenta de CampoBase.</p>
         <label>Correo electrónico
           <input name="identifier" type="email" minlength="3" maxlength="100" autocomplete="username" placeholder="correo@ejemplo.com" required>
         </label>
@@ -343,7 +357,7 @@ function shellMarkup() {
       <section id="saas-remembered-pane" class="cb-auth-pane hidden cb-remembered-card" aria-live="polite">
         <h2>Cuenta recordada</h2>
         <p id="saas-remembered-label" class="cb-remembered-account"></p>
-        <p class="meta">Tu sesión ya está iniciada en este dispositivo. Introduce el PIN local que configuraste aquí para desbloquearla.</p>
+        <p class="meta">Introduce tu PIN de CampoBase.</p>
         <form id="saas-remembered-pin-form" class="cb-auth-pane">
           <label>PIN<input name="pin" type="password" inputmode="numeric" minlength="4" maxlength="8" autocomplete="off" required autofocus></label>
           <p id="saas-remembered-message" class="cb-auth-message error" role="alert"></p>
@@ -405,7 +419,7 @@ function injectShell() {
   const back = document.createElement('button');
   back.type = 'button';
   back.id = 'saas-local-back';
-  back.className = 'secondary compact cb-auth-local-back';
+  back.className = 'secondary compact cb-auth-local-back hidden';
   back.textContent = 'Volver a correo y contraseña';
   legacyForm.appendChild(back);
 }
@@ -424,6 +438,7 @@ function showPane(name) {
   $('#auth-form')?.classList.add('hidden');
   $('#saas-auth-shell')?.classList.remove('hidden');
   const panes = {
+    pin: $('#saas-pin-form'),
     login: $('#saas-login-form'),
     register: $('#saas-register-form'),
     plans: $('#saas-public-plans'),
@@ -432,9 +447,11 @@ function showPane(name) {
     password: $('#saas-password-update-form'),
   };
   Object.entries(panes).forEach(([key, pane]) => pane?.classList.toggle('hidden', key !== name));
+  $('#saas-tab-pin')?.classList.toggle('active', name === 'pin');
   $('#saas-tab-login')?.classList.toggle('active', name === 'login');
   $('#saas-tab-register')?.classList.toggle('active', name === 'register');
   $('#saas-tab-plans')?.classList.toggle('active', name === 'plans');
+  $('#saas-tab-pin')?.setAttribute('aria-selected', String(name === 'pin'));
   $('#saas-tab-login')?.setAttribute('aria-selected', String(name === 'login'));
   $('#saas-tab-register')?.setAttribute('aria-selected', String(name === 'register'));
   $('#saas-tab-plans')?.setAttribute('aria-selected', String(name === 'plans'));
@@ -477,8 +494,7 @@ function showRememberedPane(account) {
 }
 
 async function verifyOwnerPinFromSupabase(client, userId, pin) {
-  // Firebase: el PIN nunca autentica en remoto. Solo desbloquea una sesión
-  // ya iniciada si este dispositivo tiene un PIN local configurado.
+  // PIN de admin verificado contra su identidad técnica de Firebase Auth.
   const session = await getCurrentSession(client).catch(() => null);
   if (!session?.user?.id || session.user.id !== userId || !hasLocalPin(userId)) return false;
   try {
@@ -749,7 +765,21 @@ function wireRememberToggle(formSelector, checkboxSelector, wrapSelector) {
 }
 
 function bindEvents(client) {
+  $('#saas-tab-pin')?.addEventListener('click', () => showPane('pin'));
   $('#saas-tab-login')?.addEventListener('click', () => { showPane('login'); prefillRememberedIdentifier(); });
+  $('#saas-pin-demo-btn')?.addEventListener('click', () => $('#auth-demo-btn')?.click());
+  $('#saas-pin-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const pin = String(event.currentTarget.elements.pin.value || '').trim();
+    setMessage('#saas-pin-message', '');
+    try {
+      const app = await waitForApp();
+      if (!app?.loginWithPin) throw new Error('La aplicación aún se está cargando. Vuelve a intentarlo.');
+      await app.loginWithPin(pin);
+    } catch (error) {
+      setMessage('#saas-pin-message', error.message || 'PIN incorrecto.');
+    }
+  });
   $('#saas-tab-register')?.addEventListener('click', () => showPane('register'));
   $('#saas-tab-plans')?.addEventListener('click', () => showPane('plans'));
   document.querySelectorAll('.cb-public-plan-register').forEach((button) => {
@@ -1029,8 +1059,7 @@ function observeDialog(client) {
     try { if (await handlePersistentSession(client)) return; }
     catch { if (!accessIsCurrent()) return; }
     if (!accessIsCurrent()) return;
-    showPane('login');
-    prefillRememberedIdentifier();
+    showLocalPin();
   };
   const observer = new MutationObserver(() => { sync().catch(() => {}); });
   observer.observe(dialog, { attributes: true, attributeFilter: ['open'] });
@@ -1086,14 +1115,11 @@ export async function initSaasAuth(client) {
     return;
   }
 
-  // Sin sesión Firebase no hay PIN que valga en un dispositivo nuevo:
-  // siempre correo y contraseña (la demo sigue por su botón en el login).
+  // Sin sesión: acceso original solo con PIN (admin, delegado o demo).
   if (!session?.user) {
     const dialog = $('#auth-dialog');
     if (dialog && !dialog.open) dialog.showModal();
-    localPinMode = false;
-    showPane('login');
-    prefillRememberedIdentifier();
+    showLocalPin();
     return;
   }
 
@@ -1119,11 +1145,7 @@ export async function initSaasAuth(client) {
     return;
   }
 
-  // Sin sesión Firebase válida nunca dejamos la app abierta y vacía:
-  // mostramos siempre el acceso por correo y contraseña.
   const dialog = $('#auth-dialog');
   if (dialog && !dialog.open) dialog.showModal();
-  localPinMode = false;
-  showPane('login');
-  prefillRememberedIdentifier();
+  showLocalPin();
 }

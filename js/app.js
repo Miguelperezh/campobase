@@ -355,7 +355,7 @@ function delegateHasPermission(permission) {
 
 function buildDelegateInviteMessage() {
   const teamName = myTeamName() || 'nuestro equipo';
-  const pin = state.settings?.delegatePin || '0000';
+  const pin = state.settings?.delegatePin || '';
   const teamId = getBoundSaasUserId() || getRememberedSaasAccount()?.id || '';
   const perms = getDelegatePermissions();
   const permLabelsMap = {
@@ -11445,27 +11445,9 @@ async function hydratePinSettingsFromSupabase() {
 async function showAuth(forceInitial = false, { hydrate = true } = {}) {
   const accessRevision = getPinAccessRevision();
   const context=viewContext();
-  // Firebase: sin sesión iniciada no se muestra el PIN. El PIN solo desbloquea
-  // localmente una sesión ya autenticada/configurada en este dispositivo; en
-  // un dispositivo nuevo el acceso es correo + contraseña (o demo).
-  const firebaseSession = await getCurrentSession().catch(() => null);
-  if (!firebaseSession?.user && !isDemoDatabase()) {
-    if (state.role || accessRevision !== getPinAccessRevision()) return;
-    document.body.classList.add('auth-locked');
-    document.body.classList.remove('delegate-mode', 'demo-mode');
-    $('#auth-form')?.classList.add('hidden');
-    $('#auth-loading')?.classList.toggle('hidden', Boolean($('#saas-auth-shell')));
-    const dialog = $('#auth-dialog');
-    if (dialog && !dialog.open) dialog.showModal();
-    return;
-  }
-  // Con sesión, el PIN local sí puede mostrarse si la pantalla de cuenta
-  // no está ocupando el diálogo.
-  const saasShell = $('#saas-auth-shell');
-  if (!saasShell || saasShell.classList.contains('hidden')) {
-    $('#auth-form')?.classList.remove('hidden');
-    $('#auth-loading')?.classList.add('hidden');
-  }
+  // Acceso original: primero el PIN de Migue, delegado o demo.
+  $('#saas-auth-shell')?.classList.add('hidden');
+  $('#auth-form')?.classList.remove('hidden');
   // El cierre explícito debe bloquear la interfaz sin esperar a la red.
   if (hydrate) await hydratePinSettingsFromSupabase();
   if(!sameViewContext(context,viewContext()))return;
@@ -11716,7 +11698,7 @@ async function completePinLogin(role, pin, userId = '', authenticated = false) {
 async function getConfiguredPinRole(pin) {
   const settings = state.settings || {};
   if (settings.pinSalt && settings.ownerPinHash && await verifyPin(pin, settings.pinSalt, settings.ownerPinHash)) return 'owner';
-  if (pin === '0000' || pin === settings.delegatePin || (settings.pinSalt && settings.delegatePinHash && await verifyPin(pin, settings.pinSalt, settings.delegatePinHash))) return 'delegate';
+  if ((settings.pinSalt && settings.delegatePinHash && await verifyPin(pin, settings.pinSalt, settings.delegatePinHash))) return 'delegate';
   if (pin.toLowerCase() === 'demo' || (settings.demoPinHash && await verifyPin(pin, settings.demoPinSalt, settings.demoPinHash))) return 'demo';
   return '';
 }
@@ -11744,6 +11726,11 @@ async function loginWithPin(pin) {
     await completePinLogin(role, String(pin).trim(), getBoundSaasUserId() || getRememberedSaasAccount()?.id || '');
   } else {
     const session = await signInWithCampoBasePin(getSupabaseAuthClient(),getBoundSaasUserId()||getRememberedSaasAccount()?.id||'',String(pin).trim());
+    if (session?.role === 'demo') {
+      await startDemoSession(createDemoSession(crypto.randomUUID()));
+      $('#auth-dialog')?.close();
+      return 'demo';
+    }
     assertAccess(session?.user?.id);
     const remoteRole = session.user.app_metadata?.campobase_role === 'delegate_pin' ? 'delegate' : 'owner';
     await completePinLogin(remoteRole,String(pin).trim(),session.user.id,true);
@@ -11827,7 +11814,7 @@ async function submitAuth(event) {
         assertAuth();
         await completePinLogin('owner', pin, getBoundSaasUserId() || getRememberedSaasAccount()?.id || '');
         return;
-      } else if (pin === '0000' || pin === state.settings?.delegatePin || (state.settings.pinSalt && state.settings.delegatePinHash
+      } else if ((state.settings.pinSalt && state.settings.delegatePinHash
           && await verifyPin(pin, state.settings.pinSalt, state.settings.delegatePinHash))) {
         assertAuth();
         await completePinLogin('delegate', pin);
@@ -11856,7 +11843,7 @@ async function submitAuth(event) {
             return;
           }
           assertAuth();
-          if (pin === '0000' || pin === local.delegatePin || (local.delegatePinHash && await verifyPin(pin, local.pinSalt, local.delegatePinHash))) {
+          if ((local.delegatePinHash && await verifyPin(pin, local.pinSalt, local.delegatePinHash))) {
             assertAuth();
             recoveredRole = 'delegate';
             recoveredSettings = local;
@@ -11960,7 +11947,7 @@ async function changeDemoPin(event) {
 function populateDelegateAccountForm() {
   const form = $('#delegate-account-form');
   if (!form) return;
-  const pin = state.settings?.delegatePin || '0000';
+  const pin = state.settings?.delegatePin || '';
   if (form.elements.delegatePinInput) {
     form.elements.delegatePinInput.value = pin;
   }
@@ -13693,7 +13680,6 @@ function wireEvents() {
     }
   };
   $('#sync-now')?.addEventListener('click', () => handleManualSync($('#sync-now')));
-  $('#manual-refresh')?.addEventListener('click', () => handleManualSync($('#manual-refresh')));
   $('#copy-sync-report')?.addEventListener('click', async () => {
     if (!roleCanUseOwnerFeatures(state.role)) return;
     const context = viewContext();
@@ -14721,7 +14707,7 @@ async function init() {
       if (!wasControlled) sessionStorage.removeItem(reloadKey);
     } else if (!window.__CAMPOBASE_SW_UPDATE_SCHEDULED) {
       // Fallback for shells without the deferred updater in index.html.
-      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-4').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-5').then((reg) => {
         reg.update().catch(() => {});
       }).catch(handleError);
     }

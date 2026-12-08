@@ -3,9 +3,8 @@
 // - Login is email/password. Username login only resolves from an account
 //   remembered on THIS device (no server lookup, no email enumeration);
 //   on a new device the user signs in with email once.
-// - PIN is a local lock for an already signed-in session (local-pin.js).
-//   Remote PIN login on a new device needs the trusted Worker and is
-//   disabled with a clear error instead of a fake success.
+// - PIN-only entry (admin/delegate/demo) is restored via Firebase Auth
+//   technical identities; see firebase-runtime signInWithPinIdentity.
 // - Registration creates a pending account/team; access activation needs
 //   the Worker. Migrated users keep UID/password via Auth import.
 
@@ -17,6 +16,7 @@ import {
   register,
   resetPassword,
   signIn,
+  signInWithPinIdentity,
   signOut,
   waitForUser,
   workerRequiredError,
@@ -110,7 +110,13 @@ export function userDatabaseName(userId) {
 }
 
 function sessionShape(user) {
-  return user ? { user: { id: user.uid, uid: user.uid, email: user.email || '' } } : null;
+  if (!user) return null;
+  // PIN technical identities map back to the owner uid the app is bound to.
+  let mappedId = user.uid;
+  if (String(user.uid).startsWith('campobase-pin-')) {
+    try { mappedId = localStorage.getItem('campobase.pinOwner.' + user.uid) || getBoundSaasUserId() || user.uid; } catch {}
+  }
+  return { user: { id: mappedId, uid: user.uid, email: user.email || '' } };
 }
 export async function getCurrentSession() {
   return sessionShape(await waitForUser());
@@ -127,23 +133,21 @@ function rememberedEmailForUsername(username) {
   return '';
 }
 
-export async function signInWithCampoBasePin(_client, userIdOrIdentifier, pin, _requestedRole = 'auto') {
+export async function signInWithCampoBasePin(_client, _userIdOrIdentifier, pin, requestedRole = 'auto') {
   assertPinFormat(pin);
-  const user = await currentFirebaseUser();
-  const bound = getBoundSaasUserId();
-  const target = String(userIdOrIdentifier || '').trim();
-  if (!user || (bound && bound !== user.uid) || (target && target !== user.uid
-    && classifyIdentifier(target) === 'email' && target.toLocaleLowerCase('es') !== (user.email || '').toLocaleLowerCase('es'))) {
-    throw workerRequiredError('entrar solo con PIN en un dispositivo nuevo');
-  }
-  if (!hasLocalPin(user.uid)) {
-    const error = new Error('Este dispositivo no tiene PIN local. Entra con correo y contraseña y crea el PIN en Ajustes.');
-    error.code = 'CAMPOBASE_LOCAL_PIN_NOT_SET';
-    throw error;
-  }
-  await verifyLocalPin(user.uid, pin);
-  setBoundSaasUserId(user.uid);
-  return sessionShape(user);
+  const result = await signInWithPinIdentity(pin, requestedRole);
+  if (result.role === 'demo') return { user: null, role: 'demo' };
+  // Local database stays bound to the owner uid, as in the original app,
+  // so divergent mobile/computer data merges instead of opening a new DB.
+  setBoundSaasUserId(result.ownerUserId);
+  try { localStorage.setItem('campobase.pinOwner.' + result.user.uid, result.ownerUserId); } catch {}
+  const session = { user: { id: result.ownerUserId, uid: result.user.uid, email: result.user.email || '' } };
+  session.user.app_metadata = {
+    campobase_role: result.role === 'delegate' ? 'delegate_pin' : 'owner',
+    campobase_owner_id: result.ownerUserId || '',
+    campobase_team_id: result.teamId || '',
+  };
+  return session;
 }
 
 export async function loginWithEmailOrUsername(_client, identifier, password) {
