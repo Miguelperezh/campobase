@@ -10,18 +10,31 @@ const FIREBASE_SDK_VERSION = '12.11.0';
 const cdn = name => new URL(`../vendor/firebase/${name}`, import.meta.url).href; // SDK vendorizado v12.11.0: arranque offline
 
 let cached = null;
+let loading = null;
 
 export async function loadFirebase(config) {
   if (cached?.config?.projectId === config?.projectId) return cached;
+  if (loading?.projectId === config?.projectId) return loading.promise;
   if (!config?.apiKey || !config?.projectId || !config?.appId) {
     throw new TypeError('Falta la configuración web pública de Firebase.');
   }
+  const promise = loadFirebaseOnce(config);
+  loading = { projectId: config.projectId, promise };
+  try {
+    return await promise;
+  } finally {
+    if (loading?.promise === promise) loading = null;
+  }
+}
+
+async function loadFirebaseOnce(config) {
   const [appModule, authModule, firestoreModule] = await Promise.all([
     import(cdn('firebase-app.js')),
     import(cdn('firebase-auth.js')),
     import(cdn('firebase-firestore.js')),
   ]);
-  const app = appModule.initializeApp(config);
+  const app = appModule.getApps?.().find(item => item.options?.projectId === config.projectId)
+    || appModule.initializeApp(config);
   const auth = authModule.getAuth(app);
   try {
     // Persistent session across reloads/restarts on this device.
@@ -39,7 +52,9 @@ export async function loadFirebase(config) {
   } catch (error) {
     // Some embedded/private browsers cannot open Firestore's persistent
     // cache. CampoBase's own IndexedDB queue still provides offline use.
-    console.warn('Firestore sin caché persistente; se conserva la cola local de CampoBase:', error);
+    if (!/already been called/.test(error?.message || '')) {
+      console.warn('Firestore sin caché persistente; se conserva la cola local de CampoBase:', error);
+    }
     db = firestoreModule.getFirestore(app);
   }
   cached = { app, auth, db, authModule, firestoreModule, config };

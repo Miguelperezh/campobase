@@ -230,3 +230,101 @@ export function projectDelegateRecord(store, record, permissions = []) {
   }
   return clone(record);
 }
+
+// --- Divergence merge (mobile vs computer) ---
+// Records carry _recordUpdatedAt and _fieldUpdatedAt inside the payload so
+// two devices that edited different fields of the same record merge instead
+// of the last snapshot overwriting the other device. A field present in
+// _fieldUpdatedAt but absent from the record is a field deletion tombstone.
+const MERGE_META_FIELDS = new Set(['_recordUpdatedAt', '_fieldUpdatedAt']);
+const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+export function recordUpdatedAt(record) {
+  return Math.max(
+    Number(record?._recordUpdatedAt || 0),
+    Number(record?.updatedAt || 0),
+    Number(record?.profileUpdatedAt || 0),
+  );
+}
+function fieldUpdatedAt(record, field) {
+  const stamped = Number(record?._fieldUpdatedAt?.[field] || 0);
+  return stamped || recordUpdatedAt(record);
+}
+
+export function stampRecordForWrite(currentRecord, incomingRecord, at = Date.now()) {
+  const current = currentRecord && typeof currentRecord === 'object' ? currentRecord : null;
+  const incoming = clone(incomingRecord ?? {});
+  const existingStamp = Math.max(recordUpdatedAt(current), recordUpdatedAt(incoming));
+  let stamp = Math.max(Number(at || 0), existingStamp);
+  const fieldTimes = { ...(current?._fieldUpdatedAt || {}), ...(incoming._fieldUpdatedAt || {}) };
+  const fields = new Set([
+    ...Object.keys(current || {}),
+    ...Object.keys(incoming),
+  ].filter(field => !MERGE_META_FIELDS.has(field)));
+  const anyChange = !current || [...fields].some(field => {
+    const had = Object.hasOwn(current, field);
+    const has = Object.hasOwn(incoming, field);
+    return had !== has || (has && !sameValue(current[field], incoming[field]));
+  });
+  if (anyChange && stamp <= existingStamp) stamp = existingStamp + 1;
+  for (const field of fields) {
+    const had = current ? Object.hasOwn(current, field) : false;
+    const has = Object.hasOwn(incoming, field);
+    if (!current || had !== has || (has && !sameValue(current[field], incoming[field]))) {
+      fieldTimes[field] = stamp;
+    } else if (!fieldTimes[field]) {
+      fieldTimes[field] = fieldUpdatedAt(current, field) || stamp;
+    }
+  }
+  incoming._fieldUpdatedAt = fieldTimes;
+  incoming._recordUpdatedAt = stamp;
+  if (Object.hasOwn(incoming, 'updatedAt')) incoming.updatedAt = Math.max(Number(incoming.updatedAt || 0), stamp);
+  return incoming;
+}
+
+export function mergeRecordFields(localRecord, cloudRecord) {
+  if (!localRecord) return clone(cloudRecord);
+  if (!cloudRecord) return clone(localRecord);
+  const merged = {};
+  const fieldTimes = {};
+  const fields = new Set([
+    ...Object.keys(localRecord),
+    ...Object.keys(cloudRecord),
+    ...Object.keys(localRecord._fieldUpdatedAt || {}),
+    ...Object.keys(cloudRecord._fieldUpdatedAt || {}),
+  ].filter(field => !MERGE_META_FIELDS.has(field)));
+  for (const field of fields) {
+    const localHas = Object.hasOwn(localRecord, field);
+    const cloudHas = Object.hasOwn(cloudRecord, field);
+    const localTime = fieldUpdatedAt(localRecord, field);
+    const cloudTime = fieldUpdatedAt(cloudRecord, field);
+    fieldTimes[field] = Math.max(localTime, cloudTime);
+    if (localHas && cloudHas) {
+      // Tie: cloud is authoritative (same edit seen from both sides).
+      merged[field] = clone(localTime > cloudTime ? localRecord[field] : cloudRecord[field]);
+    } else if (localHas) {
+      // Preserve a local-only field unless the cloud side deleted it later.
+      if (!(cloudTime > localTime && cloudRecord._fieldUpdatedAt?.[field])) {
+        merged[field] = clone(localRecord[field]);
+      }
+    } else if (cloudHas) {
+      if (!(localTime > cloudTime && localRecord._fieldUpdatedAt?.[field])) {
+        merged[field] = clone(cloudRecord[field]);
+      }
+    }
+  }
+  merged._fieldUpdatedAt = fieldTimes;
+  merged._recordUpdatedAt = Math.max(recordUpdatedAt(localRecord), recordUpdatedAt(cloudRecord));
+  if (Object.hasOwn(merged, 'updatedAt')) {
+    merged.updatedAt = Math.max(Number(localRecord.updatedAt || 0), Number(cloudRecord.updatedAt || 0), merged._recordUpdatedAt);
+  }
+  if (Object.hasOwn(merged, 'profileUpdatedAt')) {
+    merged.profileUpdatedAt = Math.max(Number(localRecord.profileUpdatedAt || 0), Number(cloudRecord.profileUpdatedAt || 0));
+  }
+  if (!localRecord._fieldUpdatedAt && !cloudRecord._fieldUpdatedAt
+    && !localRecord._recordUpdatedAt && !cloudRecord._recordUpdatedAt) {
+    delete merged._fieldUpdatedAt;
+    delete merged._recordUpdatedAt;
+  }
+  return merged;
+}

@@ -1,3 +1,7 @@
+import { mergeRecordFields, recordUpdatedAt, stampRecordForWrite } from './firebase-model.js';
+
+export { recordUpdatedAt, stampRecordForWrite };
+
 export const CLOUD_TABLES = Object.freeze({
   players: 'jugadores',
   callups: 'convocatorias',
@@ -28,63 +32,32 @@ export function mergeLocalRecordForWrite(store, currentRecord, incomingRecord) {
 
 export function mergeCloudRecord(store, localRecord, cloudRecord) {
   assertStore(store);
-  let merged = structuredClone(cloudRecord);
-  if (store === 'players' && localRecord) {
-    // Si una versión remota antigua llega sin algunos campos de ficha,
-    // conserva los valores locales en vez de hacerlos desaparecer.
-    merged = { ...structuredClone(localRecord), ...merged };
-  }
+  if (!localRecord) return structuredClone(cloudRecord);
+  // Per-field merge: a newer local field (e.g. staff photo changed on the
+  // computer) survives a snapshot that is newer in other fields (mobile).
+  let merged = mergeRecordFields(localRecord, cloudRecord);
   if (store === 'settings' && cloudRecord.id === 'main') {
-    if (localRecord) {
-      const localUpdated = Number(localRecord.updatedAt || 0);
-      const cloudUpdated = Number(cloudRecord.updatedAt || 0);
-      const preferLocal = localUpdated >= cloudUpdated;
-
-      for (const field of ['pinSalt', 'ownerPinHash', 'delegatePinHash', 'demoPinSalt', 'demoPinHash', 'delegatePin']) {
-        if (preferLocal ? (localRecord[field] !== undefined) : !merged[field]) {
-          merged[field] = localRecord[field];
-        }
-      }
-      // Permissions from a downloaded snapshot are authoritative. Pending owner
-      // changes are already flushed before this merge; unrelated local settings
-      // timestamps must not resurrect grants or overwrite revocations.
-      if (Array.isArray(localRecord.delegatePermissions)) {
-        if (!Array.isArray(merged.delegatePermissions)) {
-          merged.delegatePermissions = structuredClone(localRecord.delegatePermissions);
-        }
-      }
-      if (preferLocal && localRecord.updatedAt) {
-        merged.updatedAt = localRecord.updatedAt;
-      }
-      if ((!merged.setPieces || Object.keys(merged.setPieces).length === 0) && localRecord?.setPieces) {
-        merged.setPieces = structuredClone(localRecord.setPieces);
-      }
-      // Pending edits are flushed/overlaid by the queue. A downloaded palette
-      // must not be replaced by a newer timestamp on unrelated local settings.
-      if (localRecord.theme && !Object.hasOwn(merged, 'theme')) {
-        merged.theme = structuredClone(localRecord.theme);
-      }
-      if (Array.isArray(localRecord.presets) && localRecord.presets.length) {
-        if (!Object.hasOwn(merged, 'presets')) {
-          merged.presets = structuredClone(localRecord.presets);
-        }
-      }
-      if (localRecord.matchPreset !== undefined && localRecord.matchPreset !== null) {
-        if (!Object.hasOwn(merged, 'matchPreset')) {
-          merged.matchPreset = localRecord.matchPreset;
-        }
-      }
-      if (localRecord.sem) {
-        if (!Object.hasOwn(merged, 'sem')) {
-          merged.sem = structuredClone(localRecord.sem);
-        }
-      }
+    // PIN secrets are local-only projections; never let a snapshot erase them.
+    for (const field of ['pinSalt', 'ownerPinHash', 'delegatePinHash', 'demoPinSalt', 'demoPinHash', 'delegatePin']) {
+      if (localRecord[field] !== undefined) merged[field] = structuredClone(localRecord[field]);
     }
+    // Permissions from a downloaded snapshot are authoritative. Pending owner
+    // changes are flushed before this merge; do not resurrect revocations.
+    if (Array.isArray(cloudRecord.delegatePermissions)) {
+      merged.delegatePermissions = structuredClone(cloudRecord.delegatePermissions);
+    } else if (Array.isArray(localRecord.delegatePermissions)) {
+      merged.delegatePermissions = structuredClone(localRecord.delegatePermissions);
+    }
+    for (const field of ['theme', 'sem', 'presets', 'matchPreset']) {
+      if (Object.hasOwn(cloudRecord, field)) merged[field] = structuredClone(cloudRecord[field]);
+    }
+    if (!cloudRecord.setPieces && localRecord.setPieces) merged.setPieces = structuredClone(localRecord.setPieces);
+    if (localRecord.saasUserId && !merged.saasUserId) merged.saasUserId = localRecord.saasUserId;
   }
   return merged;
 }
 
-export function reconcileCloudSnapshot(store, localRecords, cloudRecords, pendingMutations = [], deletedIds = []) {
+export function reconcileCloudSnapshot(store, localRecords, cloudRecords, pendingMutations = [], deletedIds = [], deletedAtById = {}) {
   assertStore(store);
   const remoteDeleteIds = new Set(deletedIds);
   const localById = new Map(localRecords.map((record) => [record.id, record]));
@@ -95,8 +68,34 @@ export function reconcileCloudSnapshot(store, localRecords, cloudRecords, pendin
   const pendingForStore = pendingMutations.filter((mutation) => mutation.store === store);
 
   for (const mutation of pendingForStore) {
-    if (mutation.operation === 'delete') reconciled.delete(mutation.recordId);
-    else reconciled.set(mutation.recordId, structuredClone(mutation.payload));
+    const current = reconciled.get(mutation.recordId);
+    if (mutation.operation === 'delete') {
+      // A delete older than a newer cloud edit must not erase that edit.
+      if (!current || Number(mutation.queuedAt || 0) >= recordUpdatedAt(current)) {
+        reconciled.delete(mutation.recordId);
+      }
+    } else {
+      if (!current) {
+        reconciled.set(mutation.recordId, structuredClone(mutation.payload));
+      } else {
+        const pending = structuredClone(mutation.payload);
+        pending._fieldUpdatedAt = { ...(pending._fieldUpdatedAt || {}) };
+        for (const field of Object.keys(pending)) {
+          if (field === '_fieldUpdatedAt' || field === '_recordUpdatedAt') continue;
+          if (!pending._fieldUpdatedAt[field]) {
+            pending._fieldUpdatedAt[field] = recordUpdatedAt(pending) || Number(mutation.queuedAt || 0);
+          }
+        }
+        pending._recordUpdatedAt = Math.max(recordUpdatedAt(pending), Number(mutation.queuedAt || 0));
+        const mergedPending = mergeCloudRecord(store, current, pending);
+        if (!mutation.payload._fieldUpdatedAt && !current._fieldUpdatedAt
+          && !mutation.payload._recordUpdatedAt && !current._recordUpdatedAt) {
+          delete mergedPending._fieldUpdatedAt;
+          delete mergedPending._recordUpdatedAt;
+        }
+        reconciled.set(mutation.recordId, mergedPending);
+      }
+    }
   }
 
   const pendingDeleteIds = new Set(
@@ -104,7 +103,11 @@ export function reconcileCloudSnapshot(store, localRecords, cloudRecords, pendin
   );
 
   for (const [id, localRecord] of localById.entries()) {
-    if (!reconciled.has(id) && !pendingDeleteIds.has(id) && !remoteDeleteIds.has(id)) {
+    if (reconciled.has(id) || pendingDeleteIds.has(id)) continue;
+    const deletedAt = Number(deletedAtById?.[id] || 0);
+    // Local-only records are preserved and uploaded by syncFromCloud. A
+    // remote tombstone only wins when it is newer than the local record.
+    if (!remoteDeleteIds.has(id) || recordUpdatedAt(localRecord) > deletedAt) {
       reconciled.set(id, structuredClone(localRecord));
     }
   }

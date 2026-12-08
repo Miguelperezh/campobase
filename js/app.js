@@ -11445,6 +11445,27 @@ async function hydratePinSettingsFromSupabase() {
 async function showAuth(forceInitial = false, { hydrate = true } = {}) {
   const accessRevision = getPinAccessRevision();
   const context=viewContext();
+  // Firebase: sin sesión iniciada no se muestra el PIN. El PIN solo desbloquea
+  // localmente una sesión ya autenticada/configurada en este dispositivo; en
+  // un dispositivo nuevo el acceso es correo + contraseña (o demo).
+  const firebaseSession = await getCurrentSession().catch(() => null);
+  if (!firebaseSession?.user && !isDemoDatabase()) {
+    if (state.role || accessRevision !== getPinAccessRevision()) return;
+    document.body.classList.add('auth-locked');
+    document.body.classList.remove('delegate-mode', 'demo-mode');
+    $('#auth-form')?.classList.add('hidden');
+    $('#auth-loading')?.classList.toggle('hidden', Boolean($('#saas-auth-shell')));
+    const dialog = $('#auth-dialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    return;
+  }
+  // Con sesión, el PIN local sí puede mostrarse si la pantalla de cuenta
+  // no está ocupando el diálogo.
+  const saasShell = $('#saas-auth-shell');
+  if (!saasShell || saasShell.classList.contains('hidden')) {
+    $('#auth-form')?.classList.remove('hidden');
+    $('#auth-loading')?.classList.add('hidden');
+  }
   // El cierre explícito debe bloquear la interfaz sin esperar a la red.
   if (hydrate) await hydratePinSettingsFromSupabase();
   if(!sameViewContext(context,viewContext()))return;
@@ -13649,9 +13670,8 @@ function wireEvents() {
       toast('Diagnóstico de vídeo activado. Abre cualquier ejercicio para verlo.');
     }
   });
-  $('#sync-now')?.addEventListener('click', async () => {
+  const handleManualSync = async (button) => {
     const context = viewContext();
-    const button = $('#sync-now');
     if (button) button.disabled = true;
     syncManualContext = context;
     renderSyncFeedback(sameViewContext(syncDiagnosticsSnapshot?.context, context) ? syncDiagnosticsSnapshot.info : {});
@@ -13671,7 +13691,9 @@ function wireEvents() {
       }
       await refreshSyncStatusPanel();
     }
-  });
+  };
+  $('#sync-now')?.addEventListener('click', () => handleManualSync($('#sync-now')));
+  $('#manual-refresh')?.addEventListener('click', () => handleManualSync($('#manual-refresh')));
   $('#copy-sync-report')?.addEventListener('click', async () => {
     if (!roleCanUseOwnerFeatures(state.role)) return;
     const context = viewContext();
@@ -14699,7 +14721,7 @@ async function init() {
       if (!wasControlled) sessionStorage.removeItem(reloadKey);
     } else if (!window.__CAMPOBASE_SW_UPDATE_SCHEDULED) {
       // Fallback for shells without the deferred updater in index.html.
-      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-1').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-3').then((reg) => {
         reg.update().catch(() => {});
       }).catch(handleError);
     }

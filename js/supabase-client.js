@@ -36,25 +36,39 @@ async function rpc(name, args = {}) {
       return { data: context ? {
         team_id: context.teamId,
         owner_user_id: context.ownerUserId,
+        data_owner_user_id: context.ownerUserId,
         role: context.role,
+        membership_role: context.role === 'owner' ? 'coach' : context.role,
         delegate: context.delegate,
         permissions: context.permissions,
+        view_permissions: context.permissions,
         access_state: context.accessState,
       } : null, error: null };
     }
     case 'get_delegate_account': {
       const delegate = await fetchDelegateAccount();
-      return { data: delegate, error: null };
+      return { data: delegate ? {
+        ...delegate,
+        user_id: delegate.userId,
+        view_permissions: delegate.permissions,
+      } : null, error: null };
     }
     case 'set_delegate_permissions_v2':
     case 'set_delegate_permissions': {
       const permissions = args.p_permissions || args.permissions || [];
-      return { data: await saveDelegatePermissions(permissions), error: null };
+      const saved = await saveDelegatePermissions(permissions);
+      return { data: { success: true, view_permissions: saved.permissions }, error: null };
     }
     case 'get_my_subscription': {
       const context = await fetchTeamContext();
+      const estado = {
+        active: 'active', gift_free: 'gift_free', trial: 'trial',
+        pending: 'pending_payment', pending_payment: 'pending_payment',
+      }[context?.accessState] || 'pending_payment';
       return { data: context ? {
+        estado,
         status: context.accessState,
+        expira_en: context.accessUntilMs ? new Date(context.accessUntilMs).toISOString() : null,
         access_until_ms: context.accessUntilMs,
         source: 'firebase',
       } : null, error: null };
@@ -130,7 +144,41 @@ export async function getRemoteMainSettings() {
 
 // Synchronous surface db.js expects; each method delegates to the async
 // Firebase store once loaded. Offline queueing stays in db.js.
-export function createCampoBaseCloudStore() {
+let uiInitialized = false;
+function initializeCloudUi() {
+  if (uiInitialized || typeof document === 'undefined') return;
+  uiInitialized = true;
+  void import('./cloud-ui-bootstrap.js?v=20261022-pilot-safety-1')
+    .catch(error => console.warn('No se pudieron cargar las ayudas de pantalla:', error));
+  void import('./saas-session-guard.js?v=20261208-firebase-3')
+    .then(({ guardSaasSession }) => guardSaasSession(client))
+    .then(() => import('./saas-auth-ui-v2.js?v=20261208-firebase-3'))
+    .then(({ initSaasAuth }) => initSaasAuth(client))
+    .then(() => import('./legacy-data-link-guard.js?v=1'))
+    .then(({ initLegacyDataLinkGuard }) => initLegacyDataLinkGuard())
+    .catch(error => {
+      console.warn('No se pudo cargar el acceso de usuario:', error);
+      // Sin sesión Firebase nunca se ofrece el PIN remoto: se deja el diálogo
+      // bloqueado y el formulario PIN oculto hasta recargar el acceso por cuenta.
+      document.body?.classList.add('auth-locked');
+      const dialog = document.getElementById('auth-dialog');
+      document.getElementById('auth-form')?.classList.add('hidden');
+      document.getElementById('saas-auth-shell')?.classList.remove('hidden');
+      if (dialog && !dialog.open) dialog.showModal();
+    });
+  void import('./promo-codes-admin.js?v=4')
+    .then(() => import('./promo-codes-ui-v2.js?v=2'))
+    .catch(error => console.warn('No se pudo cargar el módulo de promociones:', error));
+  void import('./billing-manager.js?v=1')
+    .then(({ initBillingManager }) => initBillingManager(client))
+    .catch(error => console.warn('No se pudo cargar el estado de la cuenta:', error));
+  void import('./team-access.js?v=20261009-delegate-pin-7')
+    .then(({ initTeamAccess }) => initTeamAccess(client))
+    .catch(error => console.warn('No se pudo cargar el acceso del equipo:', error));
+}
+
+export function createCampoBaseCloudStore({ initializeUi = true } = {}) {
+  if (initializeUi) initializeCloudUi();
   const delegate = method => async (...args) => {
     const store = await getCloudStore();
     return store[method](...args);

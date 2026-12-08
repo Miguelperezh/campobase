@@ -17,6 +17,8 @@ import {
   documentUpdatedAt,
   mergeMainSettings,
   mergePlayerRecord,
+  mergeRecordFields,
+  recordUpdatedAt,
   normalizePermissions,
   PLAYER_PROFILE_FIELDS,
   projectDelegateRecord,
@@ -185,32 +187,47 @@ export function createFirebaseCloudStore({
     };
   }
 
+  async function remoteFullRecord(access, store, recordId, document, tx = null) {
+    if (!document?.payload) return null;
+    let record = unwrapRecordDocument(document);
+    if (!record) return null;
+    let updatedAt = documentUpdatedAt(document);
+    if (store === 'players') {
+      const parts = await readPlayerParts(access, recordId, tx);
+      record = mergePlayerRecord(record, parts.privateProfile, parts.photo);
+      updatedAt = Math.max(updatedAt, documentUpdatedAt(parts.profileDoc), documentUpdatedAt(parts.photoDoc));
+    } else if (store === 'settings' && recordId === 'main' && !access.delegate) {
+      const get = ref => tx ? tx.get(ref) : sdk.getDoc(ref);
+      const ownerDoc = snapshotData(await get(teamPrivateRef(access.teamId, 'mainOwner')));
+      record = mergeMainSettings(record, ownerDoc?._cb?.deletedAt ? null : ownerDoc?.payload);
+      updatedAt = Math.max(updatedAt, documentUpdatedAt(ownerDoc));
+    }
+    record._recordUpdatedAt = Math.max(recordUpdatedAt(record), updatedAt);
+    return record;
+  }
+
   async function hydrateRecords(access, store, documents) {
     const records = [];
     const manifest = await deletedManifest(access);
-    const deletedIds = Object.keys(manifest?.[store] || {});
+    const deletedAtById = { ...(manifest?.[store] || {}) };
+    const deletedIds = Object.keys(deletedAtById);
     for (const document of documents) {
       const recordId = document?._cb?.recordId ?? document?.payload?.id;
       if (document?._cb?.deletedAt) {
         if (recordId && !deletedIds.includes(String(recordId))) deletedIds.push(String(recordId));
+        if (recordId) deletedAtById[String(recordId)] = Math.max(
+          Number(deletedAtById[String(recordId)] || 0), Number(document._cb.deletedAt || 0));
         continue;
       }
-      let record = unwrapRecordDocument(document);
+      let record = await remoteFullRecord(access, store, recordId, document);
       if (!record) continue;
-      if (store === 'players') {
-        const parts = await readPlayerParts(access, record.id);
-        record = mergePlayerRecord(record, parts.privateProfile, parts.photo);
-      } else if (store === 'settings' && record.id === 'main' && !access.delegate) {
-        const ownerDoc = snapshotData(await sdk.getDoc(teamPrivateRef(access.teamId, 'mainOwner')));
-        record = mergeMainSettings(record, ownerDoc?._cb?.deletedAt ? null : ownerDoc?.payload);
-      }
       if (access.delegate) {
         if (store === 'settings' && !readableSettingRecord(record, access.permissions)) continue;
         record = projectDelegateRecord(store, record, access.permissions);
       }
       records.push(record);
     }
-    return { records, deletedIds, rowCount: documents.length };
+    return { records, deletedIds, deletedAtById, rowCount: documents.length };
   }
 
   async function getSnapshot(store, { expectedContext } = {}) {
@@ -233,7 +250,6 @@ export function createFirebaseCloudStore({
         const typed = await sdk.getDocs(sdk.query(
           storeCollection(access.teamId, 'settings'),
           sdk.where('_cb.recordType', 'in', types),
-          sdk.where('_cb.deletedAt', '==', null),
         ));
         documents.push(...snapshotDocs(typed).map(snapshotData).filter(Boolean));
       }
@@ -241,7 +257,9 @@ export function createFirebaseCloudStore({
       // them; de-duplicate by record id before hydrating.
       documents = [...new Map(documents.map(doc => [String(doc?._cb?.recordId ?? doc?.payload?.id), doc])).values()];
     } else {
-      const snapshot = await sdk.getDocs(sdk.query(storeCollection(access.teamId, store), sdk.where('_cb.deletedAt', '==', null)));
+      // Firestore does not reliably return explicit-null fields for == null
+      // queries; read the collection and let hydrateRecords drop tombstones.
+      const snapshot = await sdk.getDocs(storeCollection(access.teamId, store));
       documents = snapshotDocs(snapshot).map(snapshotData).filter(Boolean);
     }
 
@@ -250,6 +268,32 @@ export function createFirebaseCloudStore({
       return { ...result, readOnlyMirror: true, permissions: [...access.permissions] };
     }
     return result;
+  }
+
+  function effectiveMutationPayload(payload, queuedAt) {
+    const effective = clone(payload);
+    effective._fieldUpdatedAt = { ...(effective._fieldUpdatedAt || {}) };
+    for (const field of Object.keys(effective)) {
+      if (field === '_fieldUpdatedAt' || field === '_recordUpdatedAt') continue;
+      if (!effective._fieldUpdatedAt[field]) effective._fieldUpdatedAt[field] = recordUpdatedAt(payload) || Number(queuedAt || 0);
+    }
+    effective._recordUpdatedAt = Math.max(recordUpdatedAt(effective), Number(queuedAt || 0));
+    return effective;
+  }
+  function mergeMutationPayload(store, effective, remoteFull) {
+    if (!remoteFull) return effective;
+    const merged = mergeRecordFields(effective, remoteFull);
+    if (store === 'players'
+      && Number(remoteFull.profileUpdatedAt || 0) > Number(effective.profileUpdatedAt || 0)) {
+      for (const field of PLAYER_PROFILE_FIELDS) {
+        const fieldTime = Number(effective._fieldUpdatedAt?.[field] || 0);
+        if (fieldTime <= Number(remoteFull.profileUpdatedAt || 0)) {
+          if (Object.hasOwn(remoteFull, field)) merged[field] = clone(remoteFull[field]);
+          else delete merged[field];
+        }
+      }
+    }
+    return merged;
   }
 
   async function shouldApplyMutation(mutation, { expectedContext } = {}) {
@@ -261,8 +305,16 @@ export function createFirebaseCloudStore({
       deletedManifest(access),
     ]);
     const deletedAt = Number(manifest?.[mutation.store]?.[mutation.recordId] || 0);
-    if (!remote && !deletedAt) return true;
-    return Number(mutation.queuedAt) >= Math.max(documentUpdatedAt(remote), deletedAt);
+    if (mutation.operation === 'delete') {
+      return Number(mutation.queuedAt) >= Math.max(documentUpdatedAt(remote), deletedAt);
+    }
+    if (!remote?.payload) {
+      return Math.max(Number(mutation.queuedAt || 0), recordUpdatedAt(mutation.payload)) >= deletedAt;
+    }
+    const remoteFull = await remoteFullRecord(access, mutation.store, mutation.recordId, remote);
+    const effective = effectiveMutationPayload(mutation.payload, mutation.queuedAt);
+    const merged = mergeMutationPayload(mutation.store, effective, remoteFull);
+    return JSON.stringify(merged) !== JSON.stringify(remoteFull);
   }
 
   function privateEnvelope(store, recordId, payload, updatedAt) {
@@ -281,17 +333,25 @@ export function createFirebaseCloudStore({
     let applied = false;
     await sdk.runTransaction(db, async tx => {
       const remote = snapshotData(await tx.get(ref));
-      if (remote && Number(mutation.queuedAt) < documentUpdatedAt(remote)) {
-        applied = false;
-        return;
-      }
       const manifest = await deletedManifest(access, tx);
       const manifestDeletedAt = Number(manifest?.[mutation.store]?.[mutation.recordId] || 0);
-      if (manifestDeletedAt && Number(mutation.queuedAt) < manifestDeletedAt) {
+      const mutationUpdatedAt = Math.max(Number(mutation.queuedAt || 0), recordUpdatedAt(mutation.payload));
+      if (!remote?.payload && manifestDeletedAt && mutationUpdatedAt < manifestDeletedAt) {
         applied = false;
         return;
       }
-      let payload = clone(mutation.payload);
+      const remoteFull = await remoteFullRecord(access, mutation.store, mutation.recordId, remote, tx);
+      // Field-level merge inside the transaction: fields edited on this
+      // device win by their timestamps; newer fields from the other device
+      // already in Firestore are preserved.
+      const effective = effectiveMutationPayload(mutation.payload, mutation.queuedAt);
+      let payload = mergeMutationPayload(mutation.store, effective, remoteFull);
+      if (remoteFull && JSON.stringify(payload) === JSON.stringify(remoteFull)) {
+        applied = false;
+        return;
+      }
+      const writeUpdatedAt = Math.max(mutationUpdatedAt, recordUpdatedAt(payload), documentUpdatedAt(remote));
+      payload._recordUpdatedAt = writeUpdatedAt;
 
       if (access.delegate && mutation.store === 'settings' && mutation.recordId === 'live') {
         const remoteMatchId = remote?.payload?.timer?.matchId;
@@ -302,19 +362,9 @@ export function createFirebaseCloudStore({
       }
 
       if (mutation.store === 'players') {
-        if (remote?.payload) {
-          const parts = await readPlayerParts(access, mutation.recordId, tx);
-          const remoteFull = mergePlayerRecord(remote.payload, parts.privateProfile, parts.photo);
-          if (Number(remoteFull.profileUpdatedAt || 0) >= Number(payload.profileUpdatedAt || 0)) {
-            for (const field of PLAYER_PROFILE_FIELDS) {
-              if (Object.hasOwn(remoteFull, field)) payload[field] = clone(remoteFull[field]);
-              else delete payload[field];
-            }
-          }
-        }
         const split = splitPlayerRecord(payload);
         const publicDoc = recordEnvelope({
-          store: 'players', recordId: mutation.recordId, payload: split.publicRecord, updatedAt: mutation.queuedAt,
+          store: 'players', recordId: mutation.recordId, payload: split.publicRecord, updatedAt: writeUpdatedAt,
         });
         const profileDoc = privateEnvelope('players', mutation.recordId, split.privateProfile, mutation.queuedAt);
         const photoDoc = privateEnvelope('players', mutation.recordId, split.photo, mutation.queuedAt);
@@ -327,7 +377,7 @@ export function createFirebaseCloudStore({
       } else if (mutation.store === 'settings' && mutation.recordId === 'main' && !access.delegate) {
         const split = splitMainSettings(payload, payload.delegatePermissions ?? access.permissions);
         const publicDoc = recordEnvelope({
-          store: 'settings', recordId: 'main', payload: split.publicRecord, updatedAt: mutation.queuedAt,
+          store: 'settings', recordId: 'main', payload: split.publicRecord, updatedAt: writeUpdatedAt,
         });
         assertDocumentSize(publicDoc, 'Ajustes principales');
         tx.set(ref, publicDoc);
@@ -341,7 +391,8 @@ export function createFirebaseCloudStore({
           assertDocumentSize(ownerDoc, 'Datos privados de ajustes');
           tx.set(teamPrivateRef(access.teamId, 'mainOwner'), ownerDoc);
         }
-        if (Array.isArray(payload.delegatePermissions)) {
+        if (Array.isArray(payload.delegatePermissions)
+          && JSON.stringify(payload.delegatePermissions) === JSON.stringify(mutation.payload.delegatePermissions)) {
           // Permissions live on the team document because Security Rules can
           // authorize from there without trusting a client-writable settings
           // projection. tx.update is part of the injected SDK surface in the
@@ -353,7 +404,7 @@ export function createFirebaseCloudStore({
         }
       } else {
         const document = recordEnvelope({
-          store: mutation.store, recordId: mutation.recordId, payload, updatedAt: mutation.queuedAt,
+          store: mutation.store, recordId: mutation.recordId, payload, updatedAt: writeUpdatedAt,
         });
         assertDocumentSize(document, `Registro ${mutation.store}/${mutation.recordId}`);
         tx.set(ref, document);
@@ -363,7 +414,7 @@ export function createFirebaseCloudStore({
         delete nextManifest[mutation.store][mutation.recordId];
         tx.set(deletedManifestRef(access.teamId), {
           payload: nextManifest,
-          _cb: { schemaVersion: 1, store: 'settings', recordId: 'deleted', recordType: 'deletedManifest', updatedAt: Number(mutation.queuedAt), deletedAt: null },
+          _cb: { schemaVersion: 1, store: 'settings', recordId: 'deleted', recordType: 'deletedManifest', updatedAt: writeUpdatedAt, deletedAt: null },
         });
         deletedManifestCache = null;
       }
@@ -481,11 +532,10 @@ export function createFirebaseCloudStore({
           listen(store, sdk.query(
             storeCollection(access.teamId, 'settings'),
             sdk.where('_cb.recordType', 'in', types),
-            sdk.where('_cb.deletedAt', '==', null),
           ));
         }
       } else {
-        listen(store, sdk.query(storeCollection(access.teamId, store), sdk.where('_cb.deletedAt', '==', null)));
+        listen(store, storeCollection(access.teamId, store));
       }
     }
     return { ownerUserId: access.ownerUserId, reused: false };

@@ -17,8 +17,7 @@ import {
   updatePassword,
 } from './auth-manager.js';
 import { PLAN_PRICES, planFeaturesHTML } from './plan-catalog.js';
-import { verifyPin } from './domain.js';
-import { CLOUD_TABLES } from './sync-core.js';
+import { hasLocalPin } from './local-pin.js';
 
 let initialized = false;
 let localPinMode = false;
@@ -267,9 +266,9 @@ function shellMarkup() {
 
       <form id="saas-login-form" class="cb-auth-pane">
         <h2>Iniciar sesión</h2>
-        <p class="meta">Accede a tu equipo desde cualquier dispositivo.</p>
-        <label>Correo electrónico o @usuario
-          <input name="identifier" type="text" minlength="3" maxlength="100" autocomplete="username" placeholder="correo@ejemplo.com o @usuario" required>
+        <p class="meta">Entra con el correo y la contraseña de tu cuenta de CampoBase. En un dispositivo nuevo no se entra solo con PIN.</p>
+        <label>Correo electrónico
+          <input name="identifier" type="email" minlength="3" maxlength="100" autocomplete="username" placeholder="correo@ejemplo.com" required>
         </label>
         <label>Contraseña
           <input name="password" type="password" minlength="6" maxlength="100" autocomplete="current-password" required>
@@ -282,7 +281,7 @@ function shellMarkup() {
         </div>
         <div class="cb-auth-actions">
           <button type="button" id="saas-forgot-btn" class="ghost compact">¿Olvidaste la contraseña?</button>
-          <button type="button" id="saas-local-pin-btn" class="ghost compact">Acceder con PIN de CampoBase</button>
+          <button type="button" id="saas-local-pin-btn" class="ghost compact hidden">Desbloquear con PIN local</button>
         </div>
       </form>
 
@@ -344,7 +343,7 @@ function shellMarkup() {
       <section id="saas-remembered-pane" class="cb-auth-pane hidden cb-remembered-card" aria-live="polite">
         <h2>Cuenta recordada</h2>
         <p id="saas-remembered-label" class="cb-remembered-account"></p>
-        <p class="meta">Introduce tu PIN de CampoBase. Se comprueba con la configuración de tu cuenta en Supabase.</p>
+        <p class="meta">Tu sesión ya está iniciada en este dispositivo. Introduce el PIN local que configuraste aquí para desbloquearla.</p>
         <form id="saas-remembered-pin-form" class="cb-auth-pane">
           <label>PIN<input name="pin" type="password" inputmode="numeric" minlength="4" maxlength="8" autocomplete="off" required autofocus></label>
           <p id="saas-remembered-message" class="cb-auth-message error" role="alert"></p>
@@ -421,6 +420,7 @@ function setMessage(selector, message = '', success = false) {
 
 function showPane(name) {
   localPinMode = false;
+  $('#auth-loading')?.classList.add('hidden');
   $('#auth-form')?.classList.add('hidden');
   $('#saas-auth-shell')?.classList.remove('hidden');
   const panes = {
@@ -448,8 +448,16 @@ function prefillRememberedIdentifier() {
   if (account && input && !input.value) input.value = account.email || (account.username ? `@${account.username}` : '');
 }
 
+async function localPinAvailable(client) {
+  const session = await getCurrentSession(client).catch(() => null);
+  if (!session?.user?.id) return false;
+  const remembered = rememberedAccount();
+  return remembered?.userId === session.user.id || hasLocalPin(session.user.id);
+}
+
 function showLocalPin() {
   localPinMode = true;
+  $('#auth-loading')?.classList.add('hidden');
   $('#saas-auth-shell')?.classList.add('hidden');
   $('#auth-form')?.classList.remove('hidden');
   if ($('#auth-error')) $('#auth-error').textContent = '';
@@ -469,18 +477,16 @@ function showRememberedPane(account) {
 }
 
 async function verifyOwnerPinFromSupabase(client, userId, pin) {
-  const cleanPin = String(pin || '').trim();
-  if (!/^\d{4,8}$/.test(cleanPin) || !userId) return false;
-  const { data, error } = await client
-    .from(CLOUD_TABLES.settings)
-    .select('payload')
-    .eq('user_id', userId)
-    .eq('id', 'main')
-    .limit(1);
-  if (error) throw error;
-  const settings = data?.[0]?.payload;
-  if (!settings?.pinSalt || !settings?.ownerPinHash) return false;
-  return verifyPin(cleanPin, settings.pinSalt, settings.ownerPinHash);
+  // Firebase: el PIN nunca autentica en remoto. Solo desbloquea una sesión
+  // ya iniciada si este dispositivo tiene un PIN local configurado.
+  const session = await getCurrentSession(client).catch(() => null);
+  if (!session?.user?.id || session.user.id !== userId || !hasLocalPin(userId)) return false;
+  try {
+    await signInWithCampoBasePin(client, userId, pin);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function getProfileOrFallback(client, user) {
@@ -664,7 +670,10 @@ async function unlockBoundSession(client) {
 }
 
 async function handlePersistentSession(client) {
-  if (isPinAccessLocked()) { showLocalPin(); return true; }
+  if (isPinAccessLocked()) {
+    if (await localPinAvailable(client)) { showLocalPin(); return true; }
+    return false;
+  }
   const accessRevision = getPinAccessRevision();
   let accessUserId = getBoundSaasUserId();
   const accessIsCurrent = () => !isPinAccessLocked()
@@ -773,7 +782,10 @@ function bindEvents(client) {
       if (message) message.classList.remove('success');
     });
   });
-  $('#saas-local-pin-btn')?.addEventListener('click', showLocalPin);
+  $('#saas-local-pin-btn')?.addEventListener('click', async () => {
+    if (await localPinAvailable(client)) showLocalPin();
+    else { showPane('login'); prefillRememberedIdentifier(); }
+  });
   $('#saas-local-back')?.addEventListener('click', () => { showPane('login'); prefillRememberedIdentifier(); });
   $('#saas-demo-btn')?.addEventListener('click', () => $('#auth-demo-btn')?.click());
   wireRememberToggle('#saas-login-form', '#saas-remember-device', '#saas-device-pin-wrap');
@@ -870,7 +882,7 @@ function bindEvents(client) {
         try {
           accountOk = await verifyOwnerPinFromSupabase(client, session.user.id, enteredPin);
         } catch (error) {
-          return setMessage('#saas-remembered-message', error.message || 'No se pudo comprobar el PIN en Supabase.');
+          return setMessage('#saas-remembered-message', error.message || 'No se pudo comprobar el PIN local.');
         }
       }
       if (!deviceOk && !accountOk) return setMessage('#saas-remembered-message', 'PIN incorrecto.');
@@ -1033,7 +1045,7 @@ export async function initSaasAuth(client) {
   bindEvents(client);
   prefillRememberedIdentifier();
   observeDialog(client);
-  if (isPinAccessLocked()) { showLocalPin(); return; }
+  if (isPinAccessLocked() && await localPinAvailable(client)) { showLocalPin(); return; }
   // Local PIN access can finish while this module is still being downloaded.
   // Its controller keeps the authenticated connection without reopening auth.
   if (isPinAccessSession() && ['owner', 'delegate'].includes(window.__campobase?.state?.role)) return;
@@ -1074,13 +1086,14 @@ export async function initSaasAuth(client) {
     return;
   }
 
-  // With a cloud-bound account the saved role is a navigation preference.
-  // If renewal failed, leave the PIN form usable until the person authenticates.
-  if (bound && !session?.user) {
+  // Sin sesión Firebase no hay PIN que valga en un dispositivo nuevo:
+  // siempre correo y contraseña (la demo sigue por su botón en el login).
+  if (!session?.user) {
     const dialog = $('#auth-dialog');
     if (dialog && !dialog.open) dialog.showModal();
-    if (activeBrowserRole || window.__campobase?.state?.settings?.ownerPinHash) showLocalPin();
-    else showPane('login');
+    localPinMode = false;
+    showPane('login');
+    prefillRememberedIdentifier();
     return;
   }
 
@@ -1099,15 +1112,6 @@ export async function initSaasAuth(client) {
     return;
   }
 
-  const remembered = rememberedAccount();
-  if (remembered?.userId) {
-    if (isUserAlreadyAuthenticated()) return;
-    const dialog = $('#auth-dialog');
-    if (dialog && !dialog.open) dialog.showModal();
-    showRememberedPane(remembered);
-    return;
-  }
-
   if (isUserAlreadyAuthenticated()) {
     const dialog = $('#auth-dialog');
     if (dialog?.open) dialog.close();
@@ -1115,9 +1119,8 @@ export async function initSaasAuth(client) {
     return;
   }
 
-  // Sin sesión SaaS válida nunca dejamos la app abierta y vacía:
-  // mostramos siempre el acceso por cuenta, manteniendo disponible
-  // el botón de acceso local con PIN.
+  // Sin sesión Firebase válida nunca dejamos la app abierta y vacía:
+  // mostramos siempre el acceso por correo y contraseña.
   const dialog = $('#auth-dialog');
   if (dialog && !dialog.open) dialog.showModal();
   localPinMode = false;

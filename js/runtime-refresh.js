@@ -28,7 +28,7 @@ function buttonMarkup(id = BUTTON_ID) {
   button.id = id;
   button.type = 'button';
   button.className = 'secondary compact';
-  button.textContent = 'Actualizar';
+  button.textContent = 'Sincronizar';
   button.title = 'Sincronizar datos sin salir de CampoBase';
   button.setAttribute('aria-label', 'Actualizar y sincronizar datos');
   return button;
@@ -47,7 +47,7 @@ async function refreshNow(button) {
   const token = {};
   const current = () => context === refreshContext();
   if (button) refreshButtons.set(button, token);
-  if (button) { button.disabled = true; button.textContent = 'Actualizando…'; }
+  if (button) { button.disabled = true; button.textContent = 'Sincronizando…'; }
   const promise = (async () => {
     try {
       const activeView = document.querySelector('.view.active')?.id || '';
@@ -89,7 +89,7 @@ async function refreshNow(button) {
       if (button) button.title = error.message || 'No se pudo actualizar; vuelve a intentarlo.';
       window.__campobase?.toast?.('No se pudo actualizar. Tus datos se conservan; puedes volver a intentarlo.');
     } finally {
-      if (button && refreshButtons.get(button) === token) { button.disabled = false; button.textContent = 'Actualizar'; }
+      if (button && refreshButtons.get(button) === token) { button.disabled = false; button.textContent = 'Sincronizar'; }
     }
   })().finally(() => { if (manualRefreshPromise === promise) manualRefreshPromise = null; });
   manualRefreshPromise = promise;
