@@ -14198,11 +14198,23 @@ async function refreshSyncStatusPanel() {
 }
 
 function scheduleRealtimeCloudSync() {
-  if (isDemoDatabase() || !navigator.onLine) return;
+  if (!state.role || isDemoDatabase() || !navigator.onLine) return;
+  const context = viewContext();
   if (realtimeSyncTimer) window.clearTimeout(realtimeSyncTimer);
-  realtimeSyncTimer = window.setTimeout(() => {
+  realtimeSyncTimer = window.setTimeout(async () => {
     realtimeSyncTimer = null;
-    synchronizeCloud().catch(handleError);
+    try {
+      // The notification may refer to a change made after the current
+      // download read that collection. Reconcile again once it has finished.
+      if (sameViewContext(cloudSynchronizationContext, context)) {
+        await cloudSynchronizationPromise;
+      }
+    } catch (error) {
+      if (sameViewContext(context, viewContext())) handleError(error);
+    }
+    if (sameViewContext(context, viewContext()) && navigator.onLine) {
+      synchronizeCloud().catch(handleError);
+    }
   }, 250);
 }
 
@@ -14370,7 +14382,7 @@ async function init() {
   }
   realtimeCloudStore = createCampoBaseCloudStore();
   configureCloudStore(realtimeCloudStore);
-  window.addEventListener('online', () => synchronizeCloud().catch(handleError));
+  window.addEventListener('online', scheduleRealtimeCloudSync);
   window.addEventListener('offline', () => { networkStatus(); refreshSyncStatusPanel().catch(handleError); });
   let syncFeedbackTimer = null;
   window.addEventListener('campobase:data-changed', () => {
@@ -14404,7 +14416,7 @@ async function init() {
       if (!wasControlled) sessionStorage.removeItem(reloadKey);
     } else if (!window.__CAMPOBASE_SW_UPDATE_SCHEDULED) {
       // Fallback for shells without the deferred updater in index.html.
-      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-6').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-7').then((reg) => {
         reg.update().catch(() => {});
       }).catch(handleError);
     }
@@ -14460,7 +14472,12 @@ async function init() {
   synchronizeCloud().catch(handleError);
   setInterval(() => pollLiveState().catch(handleError), 1000);
   setInterval(() => {
-    if (!document.hidden && !realtimeSubscriptionActive) synchronizeCloud().catch(handleError);
+    if (document.hidden || !navigator.onLine || !state.role || isDemoDatabase()) return;
+    const pending = sameViewContext(syncDiagnosticsSnapshot?.context, viewContext())
+      && syncDiagnosticsSnapshot.info.retryable > 0;
+    if (!realtimeSubscriptionActive || !state.cloudConnected || state.cloudError || pending) {
+      scheduleRealtimeCloudSync();
+    }
   }, 60000);
   installForegroundSync(scheduleRealtimeCloudSync);
 }

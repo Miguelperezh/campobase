@@ -31,7 +31,7 @@ const documents = new Map([
  ['users/' + adminAuthUid, {teamId:team,pinOwnerUid:ownerId,pinRole:'owner'}],
  ['users/' + delegateAuthUid, {teamId:team,pinOwnerUid:ownerId,pinRole:'delegate'}],
  [prefix, {ownerUid:ownerId,memberRoles:{[adminAuthUid]:'owner',[delegateAuthUid]:'delegate'},delegatePermissions:['calendario'],accessState:'gift_free'}],
- [prefix+'/settings/entrenador', recordEnvelope({store:'settings',recordId:'entrenador',updatedAt:early,payload:{id:'entrenador',recordType:'staffMember',name:'Titular ficticio',photo:''}})],
+ [prefix+'/settings/entrenador', recordEnvelope({store:'settings',recordId:'entrenador',updatedAt:early,payload:{id:'entrenador',recordType:'staffMember',name:'Titular ficticio',role:'head_coach',photo:''}})],
  [prefix+'/settings/main', recordEnvelope({store:'settings',recordId:'main',updatedAt:early,payload:{id:'main',teamName:'Equipo ficticio',format:'F7',theme:{fontColor:'#123456'}}})],
  [prefix+'/players/ficticio', recordEnvelope({store:'players',recordId:'ficticio',updatedAt:early,payload:{id:'ficticio',name:'Jugador ficticio',number:7}})],
  [prefix+'/players/ficticio/privateProfile/profile', {payload:{fatherPhone:'000000001'},_cb:{updatedAt:early}}],
@@ -39,6 +39,7 @@ const documents = new Map([
  [prefix+'/matches/m1', recordEnvelope({store:'matches',recordId:'m1',updatedAt:early,payload:{id:'m1',opponent:'Visitante',date:'2026-12-20',notes:'Original'}})],
 ]);
 let commits = 0;
+let heldSettingsRead;
 const authCode = `
 const key = 'fake-firebase-auth';
 let active = JSON.parse(sessionStorage.getItem(key) || 'null');
@@ -70,7 +71,9 @@ export const where=(field,op,value)=>({field,op,value});
 export const limit=()=>{};
 export async function getDoc(path){const {data,version}=await call('get',{path});return snap(path,data,version);}
 export const getDocFromServer=getDoc;
-export async function getDocs(input){return {docs:(await call('list',{input})).map(({path,data})=>snap(path,data))};}
+export async function getDocs(input, watcher=false){
+ return {docs:(await call('list',{input,watcher})).map(({path,data})=>snap(path,data))};
+}
 export const getDocsFromServer=getDocs;
 export async function runTransaction(_,fn){
  for(let attempt=0;attempt<5;attempt++){
@@ -93,7 +96,7 @@ export function onSnapshot(input,next,error){
  const notify=async ()=>{
   try {
    if(typeof input==='object' || /^teams\\/[^/]+\\/[^/]+$/.test(input)){
-    const snapshot=await getDocs(input);
+    const snapshot=await getDocs(input,true);
     const changed=snapshot.docs.filter(d=>JSON.stringify(d.data())!==JSON.parse(last||'{}')[d.id]);
     last=JSON.stringify(Object.fromEntries(snapshot.docs.map(d=>[d.id,JSON.stringify(d.data())])));
     if(changed.length)next({docChanges:()=>changed.map(doc=>({type:'modified',doc}))});
@@ -119,7 +122,7 @@ function checkAccess(uid,path,write=false) {
  assert.equal(write,false);
  assert.ok(!path.includes('/private/')&&!path.includes('/privateProfile/'));
 }
-function backend({page},{action,uid,path,input,email,password,writes,reads}) {
+function backend({page},{action,uid,path,input,watcher,email,password,writes,reads}) {
  if(action==='login'){
   const account=accounts.get(email);
   if(!account || createHash('sha256').update(account[2]+':'+account[1]).digest('hex')!==password) return null;
@@ -130,9 +133,16 @@ function backend({page},{action,uid,path,input,email,password,writes,reads}) {
  if(action==='list'){
   const key=typeof input==='string'? input : input.path;
   checkAccess(uid,key);
-  return [...documents.entries()].filter(([p,d])=>p.startsWith(key+'/')&&!p.slice(key.length+1).includes('/')
+  const snapshot = [...documents.entries()].filter(([p,d])=>p.startsWith(key+'/')&&!p.slice(key.length+1).includes('/')
      && (!input.filters || input.filters.every(f=> f.op!=='in'||f.value.includes(d._cb?.recordType))))
-     .map(([path,data])=>({path,data}));
+     .map(([path,data])=>({path,data:structuredClone(data)}));
+  if(!watcher && heldSettingsRead?.page===page && key===prefix+'/settings'){
+   const held=heldSettingsRead;
+   heldSettingsRead=undefined;
+   held.capture();
+   return held.release.then(()=>snapshot);
+  }
+  return snapshot;
  }
  if(action==='commit'){
   if(Object.entries(reads).some(([p,v])=>v!==JSON.stringify(documents.get(p)??null)))return false;
@@ -208,33 +218,56 @@ try{
   await pin(b,ownerPin,'owner');
   assert.equal(await db(a,'currentDatabaseName'),'campobase_'+ownerId);
   assert.equal(await db(b,'currentDatabaseName'),'campobase_'+ownerId);
-  await db(b,'put','settings',{id:'segundo',recordType:'staffMember',name:'Segundo ficticio'});
-  await a.waitForFunction(async()=>Boolean(await (await import('./js/db.js')).getOne('settings','segundo')),undefined,{timeout:12000});
+  await a.getByRole('button',{name:'Equipo',exact:true}).click();
+  await a.locator('#plantilla.active .plantilla-staff-card[data-staff-id="entrenador"]').waitFor({state:'visible'});
+  assert.equal(await a.locator('#plantilla .plantilla-staff-card[data-staff-id="entrenador"] img').count(),0);
   const baseStaff=await db(b,'getOne','settings','entrenador');
   const currentMatch=await db(a,'getOne','matches','m1');
   for(const page of [a,b])await page.evaluate(()=>{window.testOffline=true;window.dispatchEvent(new Event('offline'));});
   await db(a,'put','matches',{...currentMatch,notes:'Trabajo del móvil'});
   await db(a,'put','settings',{...await db(a,'getOne','settings','main'),theme:{fontColor:'#006699'}});
+  await db(b,'put','settings',{id:'segundo',recordType:'staffMember',name:'Segundo ficticio',role:'assistant_coach'});
   await db(b,'put','settings',{...baseStaff,photo:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR42mNgAAAAAgAB4iG8MwAAAABJRU5ErkJggg=='});
-  await db(b,'put','trainings',{id:'alta-offline',date:'2026-12-05',kind:'training',attendance:[{playerId:'ficticio',status:'present'}],completed:true});
-  await b.evaluate(()=>sessionStorage.setItem('test-offline-after-load','1'));
-  await b.addInitScript(()=>{if(sessionStorage.getItem('test-offline-after-load')==='1')window.testOffline=true;});
-  await b.reload({waitUntil:'commit'});
-  try { await b.waitForFunction(()=>window.__campobase?.state.role==='owner', undefined, {timeout: 6500}); }
-  catch(e) {
-   console.log('Reapertura', await b.evaluate(()=>({loaded:window.__campobase?.state.dataLoaded, players:window.__campobase?.state.players.length,
-     matches:window.__campobase?.state.matches.length, role:window.__campobase?.state.role,
-     lock:sessionStorage.getItem('campobase.pinAccessLocked'), storedRole:sessionStorage.getItem('campobase.sessionRole'),
-     marked:sessionStorage.getItem('campobase.saasActiveBrowserSession'),
-     bound:localStorage.getItem('campobase.saasUserId'), offline:!navigator.onLine})));
-   throw e;
-  }
-  assert.equal((await db(b,'getOne','trainings','alta-offline')).completed,true);
-  await a.evaluate(()=>{window.testOffline=false;window.dispatchEvent(new Event('online'));});
-  await update(a);
-  await b.evaluate(()=>{sessionStorage.removeItem('test-offline-after-load');window.testOffline=false;window.dispatchEvent(new Event('online'));});
-  await update(b);
-  await update(a);
+  await db(a,'put','trainings',{id:'alta-offline',date:'2026-12-05',kind:'training',attendance:[{playerId:'ficticio',status:'present'}],completed:true});
+  await a.evaluate(()=>sessionStorage.setItem('test-offline-after-load','1'));
+  await a.addInitScript(()=>{if(sessionStorage.getItem('test-offline-after-load')==='1')window.testOffline=true;});
+  await a.reload({waitUntil:'commit'});
+  await a.waitForFunction(()=>window.__campobase?.state.role==='owner',undefined,{timeout:6500});
+  assert.equal((await db(a,'getOne','trainings','alta-offline')).completed,true);
+  assert.equal((await db(a,'getOne','matches','m1')).notes,'Trabajo del móvil');
+  assert.equal(documents.has(prefix+'/trainings/alta-offline'),false);
+  await a.locator('#plantilla.active .plantilla-staff-card[data-staff-id="entrenador"]').waitFor({state:'visible',timeout:6500});
+  await a.evaluate(()=>{sessionStorage.removeItem('test-offline-after-load');window.testOffline=false;window.dispatchEvent(new Event('online'));});
+  await b.evaluate(()=>{window.testOffline=false;window.dispatchEvent(new Event('online'));});
+  await b.waitForFunction(async()=>Boolean(await (await import('./js/db.js')).getOne('trainings','alta-offline')),undefined,{timeout:12000});
+  console.log('La asistencia guardada sin conexión sobrevive a la reapertura del móvil y se envía al recuperar cobertura');
+  await a.locator('#plantilla.active .plantilla-staff-card[data-staff-id="segundo"]').waitFor({state:'visible',timeout:12000});
+  const mobilePhoto=a.locator('#plantilla.active .plantilla-staff-card[data-staff-id="entrenador"] img');
+  await mobilePhoto.waitFor({state:'visible',timeout:12000});
+  assert.equal(await mobilePhoto.getAttribute('src'),documents.get(prefix+'/settings/entrenador').payload.photo);
+  await a.locator('#plantilla.active .plantilla-staff-manage').click();
+  await a.locator('#cuerpo-tecnico.active .staff-card[data-staff-id="segundo"]').waitFor({state:'visible',timeout:12000});
+  const staffPhoto=a.locator('#cuerpo-tecnico.active .staff-card[data-staff-id="entrenador"] img');
+  await staffPhoto.waitFor({state:'visible',timeout:12000});
+  assert.equal(await staffPhoto.getAttribute('src'),documents.get(prefix+'/settings/entrenador').payload.photo);
+  console.log('Equipo recibió automáticamente la ficha y la foto en las dos vistas móviles');
+  const currentStaff=await db(b,'getOne','settings','entrenador');
+  let releaseSnapshot;
+  const release=new Promise(resolve=>{releaseSnapshot=resolve;});
+  let capture;
+  const captured=new Promise(resolve=>{capture=resolve;});
+  heldSettingsRead={page:a,capture,release};
+  await a.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  const captureTimer=setTimeout(()=>releaseSnapshot(),5000);
+  await Promise.race([captured,new Promise((_,reject)=>setTimeout(()=>reject(new Error('No se inició la lectura retenida')),4500))]);
+  try {
+   await db(b,'put','settings',{...currentStaff,name:'Cambio simultáneo del entrenador'});
+   assert.equal(documents.get(prefix+'/settings/entrenador').payload.name,'Cambio simultáneo del entrenador');
+   await a.waitForTimeout(900);
+  } finally {clearTimeout(captureTimer);releaseSnapshot();}
+  await a.locator('#cuerpo-tecnico.active .staff-card[data-staff-id="entrenador"] .staff-name')
+   .getByText('Cambio simultáneo del entrenador',{exact:true}).waitFor({state:'visible',timeout:6500});
+  console.log('Un aviso recibido durante la descarga provoca una segunda lectura automática');
   for(const page of [a,b]){
    assert.equal((await db(page,'getOne','matches','m1')).notes,'Trabajo del móvil');
    const main=await db(page,'getOne','settings','main');
