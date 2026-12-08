@@ -1,51 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFirebaseCloudStore } from '../js/firebase-cloud-store.js';
+import { createFirebaseFixture } from './helpers/firebase-sync-fixture.js';
 import { recordEnvelope, stampRecordForWrite } from '../js/firebase-model.js';
 
-function setup() {
-  const owner = { uid: 'pin-titular' };
-  const delegate = { uid: 'pin-delegado' };
-  const auth = { currentUser: owner };
-  const root = 'teams/test';
-  const documents = new Map([
-    ['users/pin-titular', { teamId: 'test', pinOwnerUid: 'titular-original' }],
-    ['users/pin-delegado', { teamId: 'test', pinOwnerUid: 'titular-original' }],
-    [root, { ownerUid: 'titular-original', memberRoles: { 'pin-titular': 'owner', 'pin-delegado': 'delegate' }, delegatePermissions: ['calendario'], accessState: 'gift_free' }],
-  ]);
-  const snap = path => ({ exists: () => documents.has(path), data: () => structuredClone(documents.get(path)) });
-  const sdk = {
-    doc: (_, ...parts) => parts.join('/'),
-    collection: (_, ...parts) => parts.join('/'),
-    getDoc: async path => snap(path),
-    getDocs: async parent => ({ docs: [...documents.keys()]
-      .filter(path => path.startsWith(parent + '/') && !path.slice(parent.length + 1).includes('/')).map(snap) }),
-    query: parent => parent,
-    where() {},
-    limit() {},
-    onSnapshot() { return () => {}; },
-    async runTransaction(_db, operation) {
-      const queued = new Map();
-      const result = await operation({
-        get(path) {
-          assert.equal(queued.size, 0, 'Firestore exige completar todas las lecturas antes de escribir');
-          return sdk.getDoc(path);
-        },
-        set(path, data) { queued.set(path, data); },
-      });
-      for (const [path, data] of queued) documents.set(path, structuredClone(data));
-      return result;
-    },
-  };
-  return {
-    adapter: createFirebaseCloudStore({ db: {}, auth, sdk }), auth, owner, delegate, documents, root, sdk,
-    ownerContext: { userId: 'titular-original', database: 'campobase_titular-original', teamId: 'test' },
-    delegateContext: { userId: 'pin-delegado', database: 'campobase_pin-delegado', teamId: 'test' },
-  };
-}
-
 test('el PIN del titular usa su base original y el delegado tiene una base exclusiva', async () => {
-  const env = setup();
+  const env = createFirebaseFixture();
   const { adapter, auth, delegate, ownerContext, delegateContext } = env;
   assert.equal((await adapter.prepare(null, { expectedContext: ownerContext })).role, 'owner');
   await assert.rejects(adapter.prepare(null, { expectedContext: delegateContext }), { code: 'CAMPOBASE_AUTH_REQUIRED' });
@@ -55,13 +14,13 @@ test('el PIN del titular usa su base original y el delegado tiene una base exclu
 });
 
 test('la cuenta técnica sin vínculo con el propietario no puede leer su equipo', async () => {
-  const { adapter, documents, ownerContext } = setup();
+  const { adapter, documents, ownerContext } = createFirebaseFixture();
   documents.set('users/pin-titular', { teamId: 'test', pinOwnerUid: 'otra-cuenta' });
   await assert.rejects(adapter.getSnapshot('players', { expectedContext: ownerContext }), { code: 'CAMPOBASE_CONTEXT_UNAVAILABLE' });
 });
 
 test('cambiar de identidad durante la lectura rechaza el snapshot anterior', async () => {
-  const { adapter, auth, delegate, ownerContext, sdk } = setup();
+  const { adapter, auth, delegate, ownerContext, sdk } = createFirebaseFixture();
   await adapter.prepare(null, { expectedContext: ownerContext });
   let release;
   const blocked = new Promise(resolve => { release = resolve; });
@@ -74,7 +33,7 @@ test('cambiar de identidad durante la lectura rechaza el snapshot anterior', asy
 });
 
 test('crear y modificar registros en los dos dispositivos conserva sus cambios de campos distintos', async () => {
-  const { adapter, documents, root, ownerContext } = setup();
+  const { adapter, documents, root, ownerContext } = createFirebaseFixture();
   const input = { id: 'm', opponent: 'Equipo ficticio', notes: 'Inicial', location: 'Campo inicial' };
   const first = stampRecordForWrite(null, input, 10);
   const write = payload => adapter.upsert({
@@ -89,7 +48,7 @@ test('crear y modificar registros en los dos dispositivos conserva sus cambios d
 });
 
 test('borrar es atómico y una copia obsoleta no resucita un partido eliminado', async () => {
-  const { adapter, documents, root, ownerContext } = setup();
+  const { adapter, documents, root, ownerContext } = createFirebaseFixture();
   documents.set(root + '/matches/m', recordEnvelope({
     store: 'matches', recordId: 'm', updatedAt: 10, payload: { id: 'm', opponent: 'Equipo ficticio' },
   }));
@@ -104,7 +63,7 @@ test('borrar es atómico y una copia obsoleta no resucita un partido eliminado',
 });
 
 test('el delegado obtiene permisos actuales y nunca recibe teléfonos ni personal privado sin permiso', async () => {
-  const { adapter, auth, delegate, documents, root, delegateContext } = setup();
+  const { adapter, auth, delegate, documents, root, delegateContext } = createFirebaseFixture();
   auth.currentUser = delegate;
   documents.set(root + '/players/p', recordEnvelope({ store: 'players', recordId: 'p', updatedAt: 10, payload: { id: 'p', name: 'Jugador ficticio', fatherPhone: 'teléfono de prueba' } }));
   documents.set(root + '/settings/main', recordEnvelope({ store: 'settings', recordId: 'main', updatedAt: 10, payload: { id: 'main', staff: { test: true } } }));

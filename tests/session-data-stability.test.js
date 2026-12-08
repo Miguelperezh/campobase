@@ -19,9 +19,11 @@ test('la base IndexedDB real se resuelve de nuevo después de recuperar el usuar
   assert.match(open, /if \(!demoSession\) activeDatabaseName = boundDatabaseName\(\)/);
 });
 
-test('el store cloud expone prepare para validar usuario antes de sincronizar', async () => {
-  const source = await projectFile('js/supabase-client.js');
-  assert.match(source, /async prepare\([^\n]*expectedContext[^\n]*\)[\s\S]*requireBoundUser\(client,\s*expectedContext\)/);
+test('el store cloud valida usuario, cuenta local y revisión antes de sincronizar', async () => {
+  const cloud = await projectFile('js/firebase-cloud-store.js');
+  assert.match(cloud, /async function prepare[\s\S]*requireAccess\(expectedContext, options\?\.force\)/);
+  assert.match(cloud, /function assertActor[\s\S]*assertCurrent\?\.\(\)[\s\S]*assertExpectedContext\(access, expectedContext\)/);
+  assert.match(cloud, /expectedContext\.database !== `campobase_\$\{access\.userId\}`/);
 });
 
 test('CampoBase conserva la pestaña activa durante una recarga de la misma pestaña', async () => {
@@ -34,9 +36,9 @@ test('CampoBase conserva la pestaña activa durante una recarga de la misma pest
 test('el acceso local de la misma pestaña puede restaurarse sin volver a pedir PIN', async () => {
   const app = await projectFile('js/app.js');
   const restore = app.slice(app.indexOf('async function restoreSessionRole'), app.indexOf('function showAuth'));
-  assert.match(restore, /if \(hasSaasBinding\) return false/);
-  assert.match(restore, /applyRole\(role\);\s*return true/);
-  const localRestore = restore.slice(restore.indexOf('let hasSaasBinding'));
+  assert.match(restore, /if \(!userId \|\| isPinAccessLocked\(\) \|\| sessionStorage\.getItem/);
+  assert.match(restore, /hasAuthorizedOwnerCopy\(userId\)[\s\S]*applyRole\('owner'\);\s*return true/);
+  const localRestore = restore.slice(restore.indexOf('const userId'));
   assert.doesNotMatch(localRestore, /removeItem\(SESSION_ROLE_KEY\)/);
 });
 
@@ -67,25 +69,21 @@ test('showView recorre colecciones con $$ y no vuelve a provocar forEach sobre u
   assert.doesNotMatch(showView, /(^|[^$])\$\('\.bottom-nav button'\)\.forEach/m);
 });
 
-test('una mutación local obsoleta se descarta si Supabase tiene una versión posterior', async () => {
-  const [db, cloud] = await Promise.all([
-    projectFile('js/db.js'),
-    projectFile('js/supabase-client.js'),
-  ]);
-  assert.match(db, /adapter\.shouldApplyMutation\(mutation,cloudOptions\(context\)\)/);
-  assert.match(db, /if \(!shouldApply\)[\s\S]*removeQueuedMutation\(mutation\.id, mutation, queueDatabase,context\)[\s\S]*continue/);
-  assert.match(cloud, /async shouldApplyMutation\(mutation,\s*\{expectedContext\}/);
-  assert.match(cloud, /select\('updated_at,deleted_at'\)/);
-  assert.match(cloud, /localQueuedAt >= remoteUpdatedAt/);
+test('Firebase aplica la mutación dentro de una transacción y la cola confirma solo su estado original', async () => {
+  const [db, cloud] = await Promise.all([projectFile('js/db.js'), projectFile('js/firebase-cloud-store.js')]);
+  assert.match(db, /!adapter\.atomicMutations && typeof adapter\.shouldApplyMutation/);
+  assert.match(db, /await adapter\.upsert\(mutation,cloudOptions\(context\)\);\s*assertActor\(\);\s*await removeQueuedMutation\(mutation\.id, mutation, queueDatabase,context\)/);
+  assert.match(cloud, /runTransaction\(db[\s\S]*remoteFullRecord\(access, mutation\.store, mutation\.recordId, remote, tx\)/);
+  assert.match(cloud, /remoteFull && canonicalJson\(payload\) === canonicalJson\(remoteFull\)/);
 });
 
-test('una sincronización derivada de jugadores no puede borrar teléfonos o padres más recientes de Supabase', async () => {
-  const cloud = await projectFile('js/supabase-client.js');
+test('una sincronización derivada no pisa la ficha del jugador en Firebase', async () => {
+  const [cloud, model] = await Promise.all([projectFile('js/firebase-cloud-store.js'), projectFile('js/firebase-model.js')]);
   for (const field of ['fatherName', 'fatherPhone', 'motherName', 'motherPhone', 'name', 'number', 'positions', 'foot', 'notes', 'photo']) {
-    assert.ok(cloud.includes(`'${field}'`), `Debe proteger el campo personal ${field}`);
+    assert.ok(model.includes(`'${field}'`), `Debe proteger el campo personal ${field}`);
   }
-  assert.match(cloud, /remoteProfileUpdatedAt >= localProfileUpdatedAt/);
-  assert.match(cloud, /if \(Object\.hasOwn\(remotePayload, field\)\) payload\[field\] = structuredClone\(remotePayload\[field\]\)/);
+  assert.match(cloud, /Number\(remoteFull\.profileUpdatedAt \|\| 0\) > Number\(effective\.profileUpdatedAt/);
+  assert.match(cloud, /if \(Object\.hasOwn\(remoteFull, field\)\) merged\[field\] = clone\(remoteFull\[field\]\)/);
 });
 
 test('un fallo de guardado cloud online no se oculta como si hubiera guardado correctamente', async () => {
@@ -129,7 +127,7 @@ test('cada escritura intenta recuperar el vínculo SaaS antes de decidir qué In
 test('la app puede diagnosticar y recuperar una cola legacy pendiente sin borrarla antes de sincronizar', async () => {
   const db = await projectFile('js/db.js');
   assert.match(db, /export async function getSyncDiagnostics\(\)/);
-  assert.match(db, /export async function recoverLegacyPendingMutations\(\)/);
+  assert.match(db, /export async function recoverLegacyPendingMutations\(/);
   const recover = db.slice(db.indexOf('export async function recoverLegacyPendingMutations'), db.indexOf('export async function exportDatabase'));
   const flushAt = recover.indexOf('await flushSyncQueue(cloudOptions(context))');
   const cleanupAt = recover.indexOf("legacyDb.transaction(SYNC_QUEUE,'readwrite')");
@@ -149,25 +147,25 @@ test('Ajustes muestra estado de sincronización y acciones manuales de recuperac
   assert.match(app, /await synchronizeCloud\(\)/);
 });
 
-test('el PIN actual del móvil puede recuperarse desde IndexedDB si Supabase conserva uno anterior', async () => {
-  const [db, app] = await Promise.all([
-    projectFile('js/db.js'),
-    projectFile('js/app.js'),
-  ]);
-  assert.match(db, /export async function getLocalPinSettingsCandidates\(\)/);
-  assert.match(db, /database\.transaction\('settings', 'readonly'\).*\.get\('main'\)/s);
-  assert.match(app, /const candidates = await getLocalPinSettingsCandidates\(\)/);
-  assert.match(app, /PIN reconocido\. Revisa Ajustes → Sincronización/);
-  assert.doesNotMatch(app, /await put\('settings', recoveredSettings\)/);
+test('el PIN del móvil puede desbloquear su copia aunque Firebase no responda', async () => {
+  const app = await projectFile('js/app.js');
+  const local = app.slice(app.indexOf('async function getConfiguredPinRole'), app.indexOf('function loginWithPin'));
+  assert.match(local, /hasAuthorizedOwnerCopy\(ownerId\)/);
+  assert.match(local, /const main = await getOne\('settings', 'main'\)/);
+  assert.match(local, /await verifyLocalPin\(ownerId, pin\)/);
+  assert.match(local, /const current = await getOne\('settings', 'main'\)/);
+  assert.doesNotMatch(local, /await put\('settings'/);
 });
 
 test('mostrar el diálogo de acceso no consume sessionRole y el login PIN restaura datos cloud inmediatamente', async () => {
   const app = await projectFile('js/app.js');
-  const showAuth = app.slice(app.indexOf('async function showAuth'), app.indexOf('function ensureAuthPromptVisible'));
+  const showAuth = app.slice(app.indexOf('function showAuth'), app.indexOf('function ensureAuthPromptVisible'));
   assert.doesNotMatch(showAuth, /removeItem\(SESSION_ROLE_KEY\)/);
 
   const submit = app.slice(app.indexOf('async function submitAuth'), app.indexOf('async function changePins'));
-  assert.match(submit, /if \(!isDemoDatabase\(\)\) \{\s*await synchronizeCloud\(\);\s*assertAuth\(\);\s*await refresh\(\);\s*assertAuth\(\);\s*\}/);
+  assert.match(submit, /await loginWithPin/);
+  const login = app.slice(app.indexOf('async function completePinLogin'), app.indexOf('function loginWithPin'));
+  assert.match(login, /await synchronizeCloud\(\{ authenticated: true \}\)[\s\S]*if \(!result\?\.online\) throw[\s\S]*await refresh\(true\);\s*assertCurrent\(\);[\s\S]*applyRole\(role\)/);
   assert.match(app, /window\.__campobase = \{ refresh, synchronizeCloud,/);
 });
 

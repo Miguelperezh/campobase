@@ -96,7 +96,7 @@ test('el delegado ve el partido en cuanto Migue pulsa Mostrar al Delegado', () =
   assert.match(appCode, /else if \(prep\.delegateShown\) \{\s*await applyPreparacionToLive\(prep\);/);
 
   // Login del delegado espera los datos frescos antes de revelar sus permisos
-  assert.match(appCode, /await completePinLogin\('delegate', pin\)/);
+  assert.match(appCode, /role = authorization === 'delegate_pin' \? 'delegate'[\s\S]*await synchronizeCloud\(\{ authenticated: true \}\)[\s\S]*if \(!result\?\.online\) throw[\s\S]*applyRole\(role\)/);
 });
 
 test('la preparación no altera la alineación táctica elegida por Migue', () => {

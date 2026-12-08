@@ -1,46 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
+import { deferred, makeAppPinFixture, sessionFor, tick } from './helpers/firebase-pin-fixture.js';
 import { readFileSync } from 'node:fs';
 import { findValidatedExercise, EJERCICIOS_VALIDADOS } from '../js/ejercicios-validados.js';
 
 const appCode = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
 const swCode = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
 
-test('completePinLogin abre la app inmediatamente si el dispositivo ya tiene datos locales', async () => {
-  const events = [];
-  const context = {
-    getCurrentSession: async () => null,
-    hasUsableTeamSnapshot: () => true, // El dispositivo ya tiene datos del equipo
-    beginPinAccess: () => 0,
-    getPinAccessRevision: () => 0,
-    finishPinAccess: () => true,
-    state: { players: [{ id: 'p1' }], cloudConnected: false },
-    navigator: { onLine: true },
-    console,
-    getSupabaseAuthClient: () => ({}),
-    signInWithCampoBasePin: async () => ({ user: { id: 'owner' } }),
-    setBoundSaasUserId: () => {},
-    configureRealDatabase: () => events.push('bind'),
-    getBoundSaasUserId: () => 'owner',
-    sessionStorage: { setItem() {} },
-    synchronizeCloud: async () => events.push('download'),
-    refresh: async () => events.push('refresh'),
-    applyRole: (role) => events.push(role),
-    $: (sel) => ({ close: () => events.push('close') }),
-    renderAll: () => events.push('render'),
-  };
-
-  vm.createContext(context);
-  const start = appCode.indexOf('async function completePinLogin(');
-  vm.runInContext(appCode.slice(start, appCode.indexOf('async function submitAuth', start)), context);
-
-  // Ejecuta completePinLogin con rol 'owner'
-  const result = vm.runInContext("completePinLogin('owner','1234','owner')", context);
-  await result;
-
-  // Debe cerrar el diálogo y renderizar la app inmediatamente sin bloquear por synchronizeCloud
-  assert.deepEqual(events, ['bind', 'owner', 'close', 'render']);
+test('completePinLogin abre la copia del titular mientras el SDK espera', async () => {
+  const app = await makeAppPinFixture({ knownOwner: true }), loading = deferred();
+  app.context.getCurrentSession = () => loading.promise;
+  await app.context.loginWithPin('3472');
+  assert.deepEqual(app.events, ['owner', 'cerrar', 'render']);
+  loading.resolve(sessionFor('owner'));
+  await tick();
+  assert.deepEqual(app.events.slice(3), ['descarga', 'permisos']);
 });
 
 test('Service Worker entrega imágenes y portadas con Cache-First para velocidad en móvil', () => {
@@ -77,6 +51,6 @@ test('renderExercises incluye paginación por lotes de 36 ejercicios para fluide
 });
 
 test('submitAuth ofrece feedback visual inmediato deshabilitando y mostrando Entrando…', () => {
-  assert.match(appCode, /submitBtn\.textContent = 'Entrando…'/);
-  assert.match(appCode, /submitBtn\.disabled = true/);
+  assert.match(appCode, /button\.textContent = 'Entrando…'/);
+  assert.match(appCode, /button\.disabled = true/);
 });

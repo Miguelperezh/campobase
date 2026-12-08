@@ -41,12 +41,9 @@ test('ordena los vídeos por orden y, a igual orden, por fecha de creación', ()
   assert.deepEqual(sortVideos(videos).map((v) => v.id), ['a', 'c', 'b']);
 });
 
-test('genera la ruta y la URL pública del vídeo', () => {
+test('genera la ruta y no inventa una URL pública sin el backend de subidas', () => {
   assert.equal(videoPath('EX-1', 'v1', 'mp4'), 'EX-1/v1.mp4');
-  assert.equal(
-    videoPublicUrl('EX-1/v1.mp4'),
-    'https://mdzpygfwugawlmknywxa.supabase.co/storage/v1/object/public/ejercicio-videos/EX-1/v1.mp4',
-  );
+  assert.equal(videoPublicUrl('EX-1/v1.mp4'), '');
 });
 
 test('resuelve los MP4 históricos de Supabase hacia GitHub Releases sin tocar otras URLs', () => {

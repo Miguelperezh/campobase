@@ -60,7 +60,7 @@ test('saveCallup sincroniza la preparación y el temporizador en vivo con la nue
 test('submitAuth espera la finalización del acceso PIN antes de mostrar la cuenta', async () => {
   const appJs = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
   const submitAuthBody = appJs.slice(appJs.indexOf('async function submitAuth'), appJs.indexOf('async function pollLiveState'));
-  assert.match(submitAuthBody, /await completePinLogin\('owner'/);
+  assert.match(submitAuthBody, /await loginWithPin\(event\.currentTarget\.elements\.pin\.value\)/);
 });
 
 test('syncFromCloud comprueba si los datos cambiaron antes de sustituir el almacén', async () => {

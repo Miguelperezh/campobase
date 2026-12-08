@@ -1,37 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { makeAppPinFixture } from './helpers/firebase-pin-fixture.js';
 
 const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-const cloud = await readFile(new URL('../js/supabase-client.js', import.meta.url), 'utf8');
+const cloud = await readFile(new URL('../js/firebase-cloud-store.js', import.meta.url), 'utf8');
 
-test('si Supabase ya tiene PIN válidos la app los carga antes de decidir el acceso', () => {
-  assert.match(cloud, /export async function getRemoteMainSettings\(\)/);
-  assert.match(cloud, /\.eq\('id', 'main'\)/);
-  assert.match(app, /async function hydratePinSettingsFromSupabase\(\)/);
-  assert.match(app, /const remote = await getRemoteMainSettings\(\)/);
-  assert.match(app, /const createModeVisible = !\$\('#initial-pin-fields'\)\?\.classList\.contains\('hidden'\)/);
+test('Firebase autentica sin descargar los hashes de acceso', () => {
+  const authorize = app.slice(app.indexOf('async function completePinLogin'), app.indexOf('function loginWithPin'));
+  assert.doesNotMatch(authorize, /getRemoteMainSettings|ownerPinHash|delegatePinHash/);
+  assert.match(authorize, /await signInWithCampoBasePin/);
+  const remoteRecord = cloud.slice(cloud.indexOf('async function remoteFullRecord'), cloud.indexOf('async function hydrateRecords'));
+  assert.doesNotMatch(remoteRecord, /teamPrivateRef\(access\.teamId, 'security'\)/);
 });
 
-test('guardar PIN compara valores limpios y solo permite 4 a 8 cifras', () => {
-  assert.match(app, /const cleanOwnerPin = String\(ownerPin \|\| ''\)\.trim\(\)/);
-  assert.match(app, /const cleanDelegatePin = String\(delegatePin \|\| ''\)\.trim\(\)/);
-  assert.match(app, /if \(cleanOwnerPin === cleanDelegatePin\)/);
-  assert.match(app, /Los PIN deben tener entre 4 y 8 cifras/);
+test('la recuperación local comprueba el PIN actual del titular dentro de su propia base', async () => {
+  const h = await makeAppPinFixture({ knownOwner: true, online: false });
+  await h.context.loginWithPin('3472');
+  assert.equal(h.access.database, 'campobase_titular');
+  assert.equal(h.state.role, 'owner');
 });
 
-test('la hidratación remota no escribe ni sustituye el PIN en Supabase', () => {
-  const hydrate = app.slice(app.indexOf('async function hydratePinSettingsFromSupabase'), app.indexOf('async function showAuth'));
-  assert.doesNotMatch(hydrate, /put\('settings'/);
-  assert.doesNotMatch(hydrate, /upsert/);
-});
-
-test('si la pantalla visible es Introduce tu PIN nunca salta a crear dos PIN durante submit', () => {
+test('el formulario de acceso nunca crea ni cambia un PIN durante el envío', () => {
   const submit = app.slice(app.indexOf('async function submitAuth'), app.indexOf('async function changePins'));
-  assert.match(submit, /if \(createModeVisible\)[\s\S]*await savePins/);
-  assert.match(submit, /else \{[\s\S]*const pin = String\(form\.elements\.pin\.value \|\| ''\)\.trim\(\)/);
-  const loginBranch = submit.slice(submit.indexOf('} else {'));
-  assert.doesNotMatch(loginBranch, /await savePins\(/);
-  assert.match(loginBranch, /PIN incorrecto\. Comprueba que estás usando el PIN de CampoBase de esta cuenta\./);
+  assert.match(submit, /await loginWithPin\(event\.currentTarget\.elements\.pin\.value\)/);
+  assert.doesNotMatch(submit, /savePins|upsert|put\('settings'/);
+  const show = app.slice(app.indexOf('function showAuth'), app.indexOf('function ensureAuthPromptVisible'));
+  assert.match(show, /\$\('#initial-pin-fields'\)\.classList\.add\('hidden'\)/);
 });
-

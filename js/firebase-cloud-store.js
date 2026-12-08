@@ -72,6 +72,7 @@ export function createFirebaseCloudStore({
   let pendingAccess = null;
   let unsubscribers = [];
   let subscriptionKey = '';
+  let subscriptionActor = null;
   let changeHandler = null;
   let statusHandler = null;
 
@@ -138,7 +139,8 @@ export function createFirebaseCloudStore({
   }
 
   async function prepare(_unused, options) {
-    return publicAccess(await requireAccess(options?.expectedContext, options?.force));
+    const expectedContext = options?.expectedContext && { ...options.expectedContext };
+    return publicAccess(await requireAccess(expectedContext, options?.force));
   }
 
   async function requireAccess(expectedContext, force = false) {
@@ -239,6 +241,7 @@ export function createFirebaseCloudStore({
   }
 
   async function getSnapshot(store, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     assertStore(store);
     const access = await requireAccess(expectedContext);
     if (access.delegate && !canReadStore(store, access.permissions)) {
@@ -306,6 +309,7 @@ export function createFirebaseCloudStore({
   }
 
   async function shouldApplyMutation(mutation, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     validateMutation(mutation);
     const access = await requireAccess(expectedContext);
     if (access.delegate && !canWriteDelegateMutation(mutation, access.permissions)) return false;
@@ -333,6 +337,7 @@ export function createFirebaseCloudStore({
   }
 
   async function upsert(mutation, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     validateMutation(mutation);
     if (mutation.operation !== 'upsert') throw new TypeError('upsert necesita una mutación de escritura.');
     const access = await requireAccess(expectedContext);
@@ -429,6 +434,7 @@ export function createFirebaseCloudStore({
   }
 
   async function remove(mutation, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     validateMutation(mutation);
     if (mutation.operation !== 'delete') throw new TypeError('remove necesita una mutación de borrado.');
     const access = await requireAccess(expectedContext);
@@ -480,6 +486,7 @@ export function createFirebaseCloudStore({
     const current = unsubscribers;
     unsubscribers = [];
     subscriptionKey = '';
+    subscriptionActor = null;
     changeHandler = null;
     statusHandler = null;
     for (const unsubscribe of current) {
@@ -491,7 +498,7 @@ export function createFirebaseCloudStore({
     if (typeof onChange !== 'function') throw new TypeError('La sincronización en tiempo real necesita un manejador de cambios.');
     const access = await requireAccess();
     const key = JSON.stringify([access.authUid, access.teamId, access.role, access.permissions]);
-    if (unsubscribers.length && subscriptionKey === key) {
+    if (unsubscribers.length && subscriptionKey === key && subscriptionActor === access.actor) {
       changeHandler = onChange;
       statusHandler = typeof onStatus === 'function' ? onStatus : null;
       return { ownerUserId: access.ownerUserId, reused: true };
@@ -501,6 +508,7 @@ export function createFirebaseCloudStore({
     changeHandler = onChange;
     statusHandler = typeof onStatus === 'function' ? onStatus : null;
     subscriptionKey = key;
+    subscriptionActor = access.actor;
 
     const emit = (store, change) => {
       if (subscriptionKey !== key || currentUser() !== access.actor) return;
@@ -554,6 +562,7 @@ export function createFirebaseCloudStore({
   }
 
   async function uploadVideo(path, file, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     const access = await requireAccess(expectedContext);
     if (access.delegate) throw new Error('Solo el entrenador puede cambiar los vídeos.');
     if (!videoGateway?.upload) {
@@ -566,6 +575,7 @@ export function createFirebaseCloudStore({
   }
 
   async function removeVideo(path, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     const access = await requireAccess(expectedContext);
     if (access.delegate) throw new Error('Solo el entrenador puede cambiar los vídeos.');
     if (!videoGateway?.remove) {

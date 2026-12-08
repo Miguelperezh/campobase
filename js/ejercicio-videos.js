@@ -127,6 +127,7 @@ export function videoPath(exerciseId, videoId, extension) {
 // GitHub Releases. Se mantiene para no romper «Añadir vídeo» hasta migrar su
 // subida a un backend autenticado.
 export function videoPublicUrl(path) {
+  if (!SUPABASE_URL) return '';
   const segments = String(path ?? '').split('/').map((segment) => encodeURIComponent(segment)).join('/');
   return `${SUPABASE_URL}/storage/v1/object/public/${VIDEO_BUCKET}/${segments}`;
 }

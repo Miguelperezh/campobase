@@ -178,5 +178,5 @@ test('Actualizar sincroniza preservando sesión y vista sin reconstruir un edito
   assert.match(runtime, /campobase\.sessionRole/);
   assert.doesNotMatch(runtime, /window\.location\.(?:replace|reload)/);
   assert.doesNotMatch(runtime, /app\.refresh\?\.\(true\)|app\.renderAll\?\.\(/);
-  assert.match(runtime, /await app\.synchronizeCloud\(\)/);
+  assert.match(runtime, /await app\.synchronizeCloud\(\{ force: true \}\)/);
 });
