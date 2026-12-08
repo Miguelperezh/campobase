@@ -10,7 +10,7 @@
 
 import {
   changePassword,
-  currentFirebaseUser,
+  fetchTeamContext,
   fetchProfile,
   provisionPendingAccount,
   register,
@@ -21,7 +21,7 @@ import {
   waitForUser,
   workerRequiredError,
 } from './firebase-runtime.js';
-import { assertPinFormat, hasLocalPin, verifyLocalPin } from './local-pin.js';
+import { assertPinFormat } from './local-pin.js';
 
 export const SAAS_USER_STORAGE_KEY = 'campobase.saasUserId';
 export const REMEMBERED_ACCOUNT_STORAGE_KEY = 'campobase.rememberedAccount.v1';
@@ -109,17 +109,20 @@ export function userDatabaseName(userId) {
   return `campobase_${String(userId)}`;
 }
 
-function sessionShape(user) {
-  if (!user) return null;
-  // PIN technical identities map back to the owner uid the app is bound to.
-  let mappedId = user.uid;
-  if (String(user.uid).startsWith('campobase-pin-')) {
-    try { mappedId = localStorage.getItem('campobase.pinOwner.' + user.uid) || getBoundSaasUserId() || user.uid; } catch {}
-  }
-  return { user: { id: mappedId, uid: user.uid, email: user.email || '' } };
+function sessionShape(user, context) {
+  if (!user || !context) return null;
+  return { user: { id: context.userId, uid: user.uid, email: user.email || '', app_metadata: {
+    campobase_role: context.role === 'delegate' ? 'delegate_pin' : context.role,
+    campobase_owner_id: context.ownerUserId,
+    campobase_team_id: context.teamId,
+  } } };
 }
+
 export async function getCurrentSession() {
-  return sessionShape(await waitForUser());
+  const user = await waitForUser();
+  if (!user) return null;
+  const context = await fetchTeamContext();
+  return user.uid === context?.authUid ? sessionShape(user, context) : null;
 }
 export async function getCurrentProfile(_client, userId = '') {
   return fetchProfile(userId);
@@ -134,20 +137,19 @@ function rememberedEmailForUsername(username) {
 }
 
 export async function signInWithCampoBasePin(_client, _userIdOrIdentifier, pin, requestedRole = 'auto') {
-  assertPinFormat(pin);
-  const result = await signInWithPinIdentity(pin, requestedRole);
-  if (result.role === 'demo') return { user: null, role: 'demo' };
-  // Local database stays bound to the owner uid, as in the original app,
-  // so divergent mobile/computer data merges instead of opening a new DB.
-  setBoundSaasUserId(result.ownerUserId);
-  try { localStorage.setItem('campobase.pinOwner.' + result.user.uid, result.ownerUserId); } catch {}
-  const session = { user: { id: result.ownerUserId, uid: result.user.uid, email: result.user.email || '' } };
-  session.user.app_metadata = {
-    campobase_role: result.role === 'delegate' ? 'delegate_pin' : 'owner',
-    campobase_owner_id: result.ownerUserId || '',
-    campobase_team_id: result.teamId || '',
+  const revision = getPinAccessRevision();
+  const bound = getBoundSaasUserId();
+  const assertCurrent = () => {
+    if (revision !== getPinAccessRevision() || bound !== getBoundSaasUserId()) {
+      const error = new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
+      error.code = 'CAMPOBASE_CONTEXT_CHANGED';
+      throw error;
+    }
   };
-  return session;
+  const result = await signInWithPinIdentity(assertPinFormat(pin), requestedRole, assertCurrent);
+  assertCurrent();
+  if (result.role === 'demo') return { user: null, role: 'demo' };
+  return sessionShape(result.user, result);
 }
 
 export async function loginWithEmailOrUsername(_client, identifier, password) {
@@ -168,7 +170,8 @@ export async function loginWithEmailOrUsername(_client, identifier, password) {
     setBoundSaasUserId(user.uid);
     const profile = await fetchProfile(user.uid).catch(() => null);
     rememberSaasAccount(user, profile || {});
-    return { session: sessionShape(user), user: sessionShape(user).user };
+    const session = await getCurrentSession();
+    return { session, user: session?.user ?? null };
   } catch (error) {
     if (/invalid-credential|wrong-password|user-not-found|invalid-email/.test(error?.code || '')) {
       throw new Error('Correo, usuario o contraseña incorrectos.');
@@ -196,7 +199,7 @@ export async function registerCoachAccount(_client, { email, username, password,
     throw error;
   }
   setBoundSaasUserId(user.uid);
-  return { user: sessionShape(user).user, session: sessionShape(user), pendingActivation: true };
+  return { user: { id: user.uid, email: user.email }, session: null, pendingActivation: true };
 }
 
 export async function sendPasswordResetEmail(_client, emailOrUser) {

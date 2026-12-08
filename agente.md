@@ -2007,3 +2007,8 @@ El titular confirma la baja por ficha, nombre y dorsal. Validar identidad de equ
 ## SDD065 — Retirada de las pruebas aisladas
 
 Las antiguas rutas de maqueta y validación se retiraron del sitio oficial. Sus versiones se pueden recuperar del historial. Antes de retirar una vista previa, comprobar si se usa como portada de ejercicio, recurso sin conexión o prueba de regresión. El piloto de familias se gestiona por separado.
+
+
+## SDD066 — Acceso y sincronización tras migrar a Firebase
+
+La identidad que autoriza Firebase se distingue del identificador local del titular. Conservar su base original tras verificar equipo, rol y vínculo. El delegado tiene base independiente y su réplica se limita a los permisos vigentes. La demo conserva su ámbito temporal. Guardar primero en IndexedDB, conservar los borrados confirmados y fusionar cambios sin reemplazar los del otro dispositivo. Vincular Modo Campo al mismo adaptador. Consultar specs/066-firebase-pin-sincronizacion antes de publicar. La prueba aislada usa datos ficticios. La verificación con el Firebase real y la suite completa son condiciones de publicación.

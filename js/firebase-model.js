@@ -37,6 +37,16 @@ const TRAINING_VIEWS = Object.freeze(['sesiones', 'asistencia', 'hoy', 'modo-cam
 const clone = value => value === undefined ? undefined : structuredClone(value);
 const has = (object, key) => Object.hasOwn(object ?? {}, key);
 
+// The Firebase Auth UID authorizes requests. Only a proven owner PIN
+// identity can use the original owner's IndexedDB namespace.
+export function firebaseTeamPrincipal(user, profile, teamId, team) {
+  const role = team?.memberRoles?.[user?.uid];
+  const ownerUserId = team?.ownerUid;
+  if (!user?.uid || !teamId || !ownerUserId || !['owner', 'coach', 'delegate'].includes(role)) return null;
+  if (role === 'owner' && user.uid !== ownerUserId && profile?.pinOwnerUid !== ownerUserId) return null;
+  return { authUid: user.uid, userId: role === 'owner' ? ownerUserId : user.uid, teamId, ownerUserId, role };
+}
+
 export function assertStore(store) {
   if (!STORES.includes(store)) throw new TypeError(`Almacén no sincronizable: ${store}`);
   return store;

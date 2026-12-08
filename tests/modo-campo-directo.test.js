@@ -7,21 +7,26 @@ import { fileURLToPath } from 'node:url';
 const root = new URL('../', import.meta.url);
 const read = (path) => readFile(new URL(path, root), 'utf8');
 
-test('Modo Campo directo sigue leyendo Supabase sin almacenamiento local de datos', async () => {
+test('Modo Campo lee las colecciones autorizadas con el adaptador de Firebase', async () => {
   const js = await read('js/modo-campo-directo.js');
-  assert.doesNotMatch(js, /from\s+['\"].*db\.js|import\s*\(['\"].*db\.js/);
-  assert.match(js, /account-view-context\.js/);
+  const html = await read('modo-campo-directo.html');
   assert.match(js, /cacheBelongsToAccount\(cache, browserCacheContext\(\)\)/);
   assert.match(js, /sameViewAccount\(context, browserCacheContext\(\)\)/);
-  assert.doesNotMatch(js, /indexedDB|localStorage|sessionStorage/);
-  assert.match(js, /createClient\(SUPABASE_URL, SUPABASE_KEY/);
-  for (const table of ['jugadores','convocatorias','partidos','asistencias','configuracion']) assert.match(js, new RegExp(`readTable\\(client,'${table}'\\)`));
+  assert.match(js, /role === sessionStorage.getItem\('campobase.sessionRole'\)/);
+  assert.match(js, /isPinAccessLocked/);
+  assert.match(js, /createCampoBaseCloudStore\(\{ initializeUi: false \}\)/);
+  assert.match(js, /adapter.getSnapshot\(store, \{ expectedContext \}\)/);
+  assert.match(js, /'players', 'callups', 'matches', 'trainings', 'settings'/);
+  assert.match(js, /principal.permissions.includes\('modo-campo'\)/);
+  assert.doesNotMatch(js, /indexedDB|localStorage|createClient|SUPABASE_URL/);
+  assert.doesNotMatch(html, /vendor\/supabase\.js/);
 });
 
-test('la capa integrada guarda asistencia real y Realizado en Supabase', async () => {
+test('la capa integrada guarda asistencia real y Realizado con el adaptador Firebase', async () => {
   const js = await read('js/modo-campo-actions.js');
   assert.match(js, /upsertPayload\('asistencias', record,access\)/);
   assert.match(js, /createCampoBaseCloudStore/);
+  assert.match(js, /stampRecordForWrite\(previous, record\)/);
   assert.match(js, /adapter\.upsert\(buildMutation/);
   assert.match(js, /expectedContext/);
   assert.match(js, /auth\.getPinAccessRevision/);
@@ -120,11 +125,11 @@ test('Entrenar ahora muestra los ejercicios uno por uno con anterior y siguiente
 
 test('la página integrada carga únicamente las capas vigentes', async () => {
   const html = await read('modo-campo-directo.html');
-  assert.match(html, /vendor\/supabase\.js/);
-  assert.match(html, /js\/modo-campo-directo\.js\?v=20261022-pilot-safety-1/);
-  assert.match(html, /js\/modo-campo-identity-exercises\.js\?v=20261022-pilot-safety-1/);
+  assert.doesNotMatch(html, /vendor\/supabase\.js/);
+  assert.match(html, /js\/modo-campo-directo\.js\?v=20261208-firebase-6/);
+  assert.match(html, /js\/modo-campo-identity-exercises\.js\?v=20261208-firebase-6/);
   assert.match(html, /js\/modo-campo-theme-parity\.js\?v=1/);
-  assert.match(html, /js\/modo-campo-actions\.js\?v=20261022-pilot-safety-1/);
+  assert.match(html, /js\/modo-campo-actions\.js\?v=20261208-firebase-6/);
   assert.match(html, /modo-campo-theme\.css\?v=3/);
   assert.match(html, /modo-campo-flow\.css\?v=1/);
   assert.doesNotMatch(html, /modo-campo-preview|<script[^>]+src="[^\"]*js\/(?:app|db)\.js/);

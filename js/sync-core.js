@@ -76,6 +76,8 @@ export function reconcileCloudSnapshot(store, localRecords, cloudRecords, pendin
       }
     } else {
       if (!current) {
+        const deletedAt = Number(deletedAtById?.[mutation.recordId] || 0);
+        if (remoteDeleteIds.has(mutation.recordId) && deletedAt && Number(mutation.queuedAt || 0) <= deletedAt) continue;
         reconciled.set(mutation.recordId, structuredClone(mutation.payload));
       } else {
         const pending = structuredClone(mutation.payload);
@@ -104,10 +106,8 @@ export function reconcileCloudSnapshot(store, localRecords, cloudRecords, pendin
 
   for (const [id, localRecord] of localById.entries()) {
     if (reconciled.has(id) || pendingDeleteIds.has(id)) continue;
-    const deletedAt = Number(deletedAtById?.[id] || 0);
-    // Local-only records are preserved and uploaded by syncFromCloud. A
-    // remote tombstone only wins when it is newer than the local record.
-    if (!remoteDeleteIds.has(id) || recordUpdatedAt(localRecord) > deletedAt) {
+    // A record with no pending upsert cannot override a remote deletion.
+    if (!remoteDeleteIds.has(id)) {
       reconciled.set(id, structuredClone(localRecord));
     }
   }

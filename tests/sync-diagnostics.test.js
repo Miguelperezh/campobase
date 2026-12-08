@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 
 const code=readFileSync(new URL('../js/db.js',import.meta.url),'utf8');
-const diagnostics=code.slice(code.indexOf('export async function getSyncDiagnostics()'),code.indexOf('export async function recoverLegacyPendingMutations()')).replace('export ','');
+const diagnostics=code.slice(code.indexOf('export async function getSyncDiagnostics()'),code.indexOf('export async function recoverLegacyPendingMutations(')).replace('export ','');
 function environment({demo=false,rows=[]}={}) {
   let account='A',reads=0;
   const context={userId:'A',database:'campobase_A'};

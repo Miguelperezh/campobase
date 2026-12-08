@@ -12,7 +12,7 @@ import {
   waitForUser,
   workerRequiredError,
 } from './firebase-runtime.js';
-import { getCurrentProfile, getCurrentSession } from './auth-manager.js';
+import { getBoundSaasUserId, getCurrentProfile, getCurrentSession, getPinAccessRevision } from './auth-manager.js';
 
 export const CAMPOBASE_REALTIME_TABLES = Object.freeze([
   'jugadores', 'convocatorias', 'partidos', 'asistencias', 'configuracion',
@@ -56,7 +56,15 @@ async function rpc(name, args = {}) {
     case 'set_delegate_permissions_v2':
     case 'set_delegate_permissions': {
       const permissions = args.p_permissions || args.permissions || [];
-      const saved = await saveDelegatePermissions(permissions);
+      const userId = args.p_expected_user_id || getBoundSaasUserId();
+      const revision = getPinAccessRevision();
+      const assertCurrent = () => {
+        if (!userId || userId !== getBoundSaasUserId() || revision !== getPinAccessRevision()) {
+          throw new Error('La cuenta ha cambiado. Vuelve a abrir los permisos.');
+        }
+      };
+      assertCurrent();
+      const saved = await saveDelegatePermissions(permissions, { expectedUserId: userId, assertCurrent });
       return { data: { success: true, view_permissions: saved.permissions }, error: null };
     }
     case 'get_my_subscription': {
@@ -150,31 +158,7 @@ function initializeCloudUi() {
   uiInitialized = true;
   void import('./cloud-ui-bootstrap.js?v=20261022-pilot-safety-1')
     .catch(error => console.warn('No se pudieron cargar las ayudas de pantalla:', error));
-  void import('./saas-session-guard.js?v=20261208-firebase-5')
-    .then(({ guardSaasSession }) => guardSaasSession(client))
-    .then(() => import('./saas-auth-ui-v2.js?v=20261208-firebase-5'))
-    .then(({ initSaasAuth }) => initSaasAuth(client))
-    .then(() => import('./legacy-data-link-guard.js?v=1'))
-    .then(({ initLegacyDataLinkGuard }) => initLegacyDataLinkGuard())
-    .catch(error => {
-      console.warn('No se pudo cargar el acceso de usuario:', error);
-      // Sin sesión Firebase nunca se ofrece el PIN remoto: se deja el diálogo
-      // bloqueado y el formulario PIN oculto hasta recargar el acceso por cuenta.
-      document.body?.classList.add('auth-locked');
-      const dialog = document.getElementById('auth-dialog');
-      document.getElementById('auth-form')?.classList.add('hidden');
-      document.getElementById('saas-auth-shell')?.classList.remove('hidden');
-      if (dialog && !dialog.open) dialog.showModal();
-    });
-  void import('./promo-codes-admin.js?v=4')
-    .then(() => import('./promo-codes-ui-v2.js?v=2'))
-    .catch(error => console.warn('No se pudo cargar el módulo de promociones:', error));
-  void import('./billing-manager.js?v=1')
-    .then(({ initBillingManager }) => initBillingManager(client))
-    .catch(error => console.warn('No se pudo cargar el estado de la cuenta:', error));
-  void import('./team-access.js?v=20261009-delegate-pin-7')
-    .then(({ initTeamAccess }) => initTeamAccess(client))
-    .catch(error => console.warn('No se pudo cargar el acceso del equipo:', error));
+
 }
 
 export function createCampoBaseCloudStore({ initializeUi = true } = {}) {
@@ -184,6 +168,7 @@ export function createCampoBaseCloudStore({ initializeUi = true } = {}) {
     return store[method](...args);
   };
   return {
+    atomicMutations: true,
     prepare: delegate('prepare'),
     shouldApplyMutation: delegate('shouldApplyMutation'),
     getSnapshot: delegate('getSnapshot'),

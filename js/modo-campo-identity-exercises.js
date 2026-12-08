@@ -1,9 +1,6 @@
 (async () => {
   'use strict';
-  const {browserCacheContext, readViewCache, cacheBelongsToAccount, sameViewAccount} = await import('./account-view-context.js?v=20261022-pilot-safety-1');
-
-  const SUPABASE_URL = 'https://mdzpygfwugawlmknywxa.supabase.co';
-  const SUPABASE_KEY = 'sb_publishable_j7duh_i5pNnMZMtT0YT-fg_l76UA_gH';
+  const {browserCacheContext, readViewCache, cacheBelongsToAccount} = await import('./account-view-context.js?v=20261022-pilot-safety-1');
 
   const THEME_PRESETS = {
     default: { bg:'#071711', card:'#0e261d', nav:'rgba(10,31,23,.96)', input:'#091c15', text:'#f8fafc', border:'#1b4d3a' },
@@ -33,7 +30,6 @@
   const FONT_WEIGHT_MAP = { normal:'400', semibold:'600', bold:'700', extrabold:'800', 'ultra-bold':'900' };
 
   const esc = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
-  let client = null;
   let sessions = new Map();
   let currentMain = {};
   let catalogPromise = null;
@@ -254,37 +250,27 @@
     }
   }
 
-  async function readSettings() {
-    if (!client) return;
-    const context = browserCacheContext();
-    const {data:sessionData} = await client.auth.getSession();
-    if (!context.userId || sessionData?.session?.user?.id !== context.userId || !sameViewAccount(context, browserCacheContext())) return;
-    const { data, error } = await client.from('configuracion').select('id,payload,deleted_at').is('deleted_at', null);
-    if (!sameViewAccount(context, browserCacheContext())) return;
-    if (error) throw error;
-    const payloads = (data || []).map((row) => row.payload).filter(Boolean);
-    const main = payloads.find((item) => item.id === 'main') || {};
-    sessions = new Map(payloads.filter((item) => item.recordType === 'trainingSession').map((item) => [String(item.id), item]));
+  function applySnapshot(cache) {
+    if (!cacheBelongsToAccount(cache, browserCacheContext())) return;
+    const payloads = Array.isArray(cache.settings) ? cache.settings : [cache.settings || {}];
+    const main = payloads.find(item => item.id === 'main') || {};
+    const trainings = cache.sessions || payloads.filter(item => item.recordType === 'trainingSession');
+    sessions = new Map(trainings.map(item => [String(item.id), item]));
     applyIdentity(main);
     scheduleLightRefresh();
   }
 
-  async function init() {
-    applyTheme({ theme:{} });
-    if (!globalThis.supabase?.createClient) return;
-    client = globalThis.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth:{ persistSession:true, autoRefreshToken:true, detectSessionInUrl:true } });
-    await readSettings().catch((error) => console.warn('No se pudo aplicar la identidad de Modo Campo:', error));
+  function init() {
+    applyTheme({ theme: {} });
+    applySnapshot(globalThis.__CAMPOBASE_CACHE__);
     scheduleLightRefresh();
   }
 
   document.addEventListener('click', handleSessionNavigation, true);
-  window.addEventListener('storage', (event) => {
+  window.addEventListener('campobase:cache-ready', event => applySnapshot(event.detail));
+  window.addEventListener('storage', event => {
     if (event.key === 'campobase.theme') applyTheme(currentMain);
   });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') readSettings().catch(() => applyTheme(currentMain));
-  });
-  window.addEventListener('pageshow', () => readSettings().catch(() => applyTheme(currentMain)));
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once:true });
   else init();
