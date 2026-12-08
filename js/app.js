@@ -14721,7 +14721,7 @@ async function init() {
       if (!wasControlled) sessionStorage.removeItem(reloadKey);
     } else if (!window.__CAMPOBASE_SW_UPDATE_SCHEDULED) {
       // Fallback for shells without the deferred updater in index.html.
-      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-3').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-4').then((reg) => {
         reg.update().catch(() => {});
       }).catch(handleError);
     }
