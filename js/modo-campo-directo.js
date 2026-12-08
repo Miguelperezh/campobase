@@ -2,8 +2,8 @@
   'use strict';
   const {browserCacheContext, readViewCache, cacheBelongsToAccount, sameViewAccount} = await import('./account-view-context.js?v=20261022-pilot-safety-1');
 
-  const SUPABASE_URL = 'https://mdzpygfwugawlmknywxa.supabase.co';
-  const SUPABASE_KEY = 'sb_publishable_j7duh_i5pNnMZMtT0YT-fg_l76UA_gH';
+  const { getPinAccessRevision, isPinAccessLocked } = await import('./auth-manager.js');
+  const { createCampoBaseCloudStore } = await import('./supabase-client.js');
   const LEGACY_SESSION_CUTOFF = '2026-09-15';
 
   const state = {
@@ -54,18 +54,8 @@
     return match?.status === 'finished' || match?.status === 'closed' || Boolean(match?.closedAt);
   }
 
-  async function readTable(client, table) {
-    const query = client.from(table).select('id,payload,updated_at,deleted_at');
-    if (typeof query.abortSignal === 'function' && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-      query.abortSignal(AbortSignal.timeout(8000));
-    }
-    const { data, error } = await query;
-    if (error) throw new Error(`${table}: ${error.message || error.code || 'error de lectura'}`);
-    return (data || []).filter((row) => !row.deleted_at && row.payload).map((row) => row.payload);
-  }
-
   function sourceText() {
-    return `Supabase directo · ${state.players.length} jugadores · ${state.sessions.length} sesiones · ${state.matches.length} partidos · ${state.attendance.length} asistencias`;
+    return `CampoBase · ${state.players.length} jugadores · ${state.sessions.length} sesiones · ${state.matches.length} partidos · ${state.attendance.length} asistencias`;
   }
   function status(text, cls) { return `<span class="status ${cls}">${esc(text)}</span>`; }
   function sessionMinutes(session) {
@@ -384,10 +374,10 @@
 
   function applyCache(cache) {
     if (!cacheBelongsToAccount(cache, browserCacheContext())) return false;
-    if (cache.players?.length) state.players = cache.players;
-    if (cache.callups?.length) state.callups = cache.callups;
-    if (cache.matches?.length) state.matches = cache.matches;
-    if (cache.attendance?.length || cache.trainings?.length) state.attendance = cache.attendance || cache.trainings;
+    state.players = cache.players || [];
+    state.callups = cache.callups || [];
+    state.matches = cache.matches || [];
+    state.attendance = cache.attendance || cache.trainings || [];
     const rawSettings = cache.settings;
     state.settings = Array.isArray(rawSettings) ? rawSettings : (rawSettings && typeof rawSettings === 'object' ? [rawSettings] : []);
     state.sessions = cache.sessions || cache.trainingSessions || state.settings.filter((item) => item?.recordType === 'trainingSession');
@@ -397,51 +387,65 @@
     renderHoy(); renderEntrenos(); renderPartidos(); renderDelegado(); renderVivo();
   }
 
+  let adapter;
+  let loadPending;
   async function load() {
-    const sync = $('#sync');
+    if (loadPending) return loadPending;
     const context = browserCacheContext();
-
-    // 1. Carga inmediata síncrona desde caché provista por la página
-    if (globalThis.__CAMPOBASE_CACHE__?.players?.length) {
-      applyCache(globalThis.__CAMPOBASE_CACHE__);
+    const pinRevision = getPinAccessRevision();
+    const role = sessionStorage.getItem('campobase.sessionRole');
+    const authorized = () => context.userId && ['owner', 'delegate'].includes(role)
+      && !isPinAccessLocked() && pinRevision === getPinAccessRevision()
+      && role === sessionStorage.getItem('campobase.sessionRole')
+      && sameViewAccount(context, browserCacheContext());
+    const sync = $('#sync');
+    if (!authorized()) {
+      if (sync) sync.textContent = 'Entra con tu PIN en CampoBase';
+      return;
     }
-
-    try {
-      if (!globalThis.supabase?.createClient) throw new Error('No se cargó el cliente de Supabase.');
-      const client = globalThis.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth:{ persistSession:true, autoRefreshToken:true, detectSessionInUrl:true } });
-      const {data:sessionData} = await client.auth.getSession();
-      if (!context.userId || sessionData?.session?.user?.id !== context.userId || !sameViewAccount(context, browserCacheContext())) return;
-      const [players, callups, matches, attendance, settings] = await Promise.all([
-        readTable(client,'jugadores'), readTable(client,'convocatorias'), readTable(client,'partidos'), readTable(client,'asistencias'), readTable(client,'configuracion'),
-      ]);
-      if (!sameViewAccount(context, browserCacheContext())) return;
-      state.players = players; state.callups = callups; state.matches = matches; state.attendance = attendance; state.settings = settings;
-      state.sessions = settings.filter((item) => item?.recordType === 'trainingSession');
-      state.team = settings.find((item) => item?.id === 'main') || {};
-      sync.textContent = sourceText();
-      renderHoy(); renderEntrenos(); renderPartidos(); renderDelegado(); renderVivo();
-    } catch (error) {
-      if (!sameViewAccount(context, browserCacheContext())) return;
-      // Si tenemos datos locales (de __CAMPOBASE_CACHE__), NUNCA mostrar la pantalla roja de error
-      if (state.players.length > 0) {
-        if (sync) sync.textContent = `Modo local · ${state.players.length} jugadores · ${state.matches.length} partidos`;
+    const cached = globalThis.__CAMPOBASE_CACHE__;
+    if (cached) applyCache(cached);
+    if (!navigator.onLine || globalThis.__CAMPOBASE_READONLY_PREVIEW) return;
+    const assertCurrent = () => {
+      if (!authorized()) throw new Error('El acceso de Modo Campo ha cambiado.');
+    };
+    loadPending = (async () => {
+      adapter ||= createCampoBaseCloudStore({ initializeUi: false });
+      const expectedContext = { ...context, pinRevision, assertCurrent };
+      const principal = await adapter.prepare(undefined, { expectedContext });
+      assertCurrent();
+      if (principal.delegate && (!principal.permissions.includes('modo-campo') || role !== 'delegate')) {
+        const restricted = { saasUserId: context.userId, database: context.database, fromServer: true };
+        globalThis.__CAMPOBASE_CACHE__ = restricted;
+        applyCache(restricted);
+        window.dispatchEvent(new CustomEvent('campobase:cache-ready', { detail: restricted }));
+        if (sync) sync.textContent = 'Modo Campo requiere permiso del entrenador';
         return;
       }
-      if (globalThis.__CAMPOBASE_CACHE__?.players?.length) {
-        applyCache(globalThis.__CAMPOBASE_CACHE__);
-        return;
-      }
-      sync.textContent = 'Modo local';
-      // Mantener la app activa en modo local sin bloqueo
-      renderHoy(); renderEntrenos(); renderPartidos(); renderDelegado(); renderVivo();
-    }
+      const [players, callups, matches, attendance, settings] = await Promise.all(
+        ['players', 'callups', 'matches', 'trainings', 'settings'].map(store => adapter.getSnapshot(store, { expectedContext }))
+      );
+      assertCurrent();
+      const snapshot = { saasUserId: context.userId, database: context.database, fromServer: true,
+        players: players.records, callups: callups.records, matches: matches.records,
+        attendance: attendance.records, settings: settings.records };
+      globalThis.__CAMPOBASE_CACHE__ = snapshot;
+      applyCache(snapshot);
+      window.dispatchEvent(new CustomEvent('campobase:cache-ready', { detail: snapshot }));
+      if (sync) sync.textContent = sourceText();
+    })().catch(() => {
+      if (authorized() && !cached && sync) sync.textContent = 'Sin conexión con CampoBase';
+    }).finally(() => { loadPending = null; });
+    return loadPending;
   }
 
-  window.addEventListener('campobase:cache-ready', (e) => {
-    if (state.players.length === 0 && e.detail?.players?.length) {
-      applyCache(e.detail);
+  window.addEventListener('campobase:cache-ready', (event) => {
+    if (!loadPending && !isPinAccessLocked() && ['owner', 'delegate'].includes(sessionStorage.getItem('campobase.sessionRole'))) {
+      applyCache(event.detail);
     }
   });
+  window.addEventListener('online', load);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void load(); });
 
   document.addEventListener('change', async (event) => {
     if (event.target?.id === 'campo-direct-file-input') {

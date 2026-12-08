@@ -1,3 +1,4 @@
+import { createFirebaseFixture } from './helpers/firebase-sync-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -48,11 +49,11 @@ test('replaceLocalStore nunca borra jugadores locales si la respuesta del servid
   assert.match(replaceFn, /omite vaciado local de jugadores/);
 });
 
-test('un contexto de equipo no verificado bloquea la nube sin inventar otro propietario', () => {
-  const reqUserFn = cloud.slice(cloud.indexOf('async function requireBoundUser('), cloud.indexOf('export function createCampoBaseCloudStore('));
-  assert.doesNotMatch(reqUserFn, /let dataOwnerUserId = user\.id;/);
-  assert.match(reqUserFn, /getBoundTeamContext\(client,\s*user\.id\)/);
-  assert.match(cloud, /client\.rpc\('mi_equipo_contexto'\)/);
-  assert.match(reqUserFn, /CAMPOBASE_CONTEXT_UNAVAILABLE/);
-  assert.match(reqUserFn, /const dataOwnerUserId = teamContext\.data_owner_user_id/);
+test('un contexto inválido bloquea lecturas y escrituras sin adivinar quién es el titular', async () => {
+  const env = createFirebaseFixture();
+  const options = { expectedContext: env.ownerContext };
+  env.documents.delete('users/pin-titular');
+  await assert.rejects(env.adapter.getSnapshot('players', options), { code: 'CAMPOBASE_CONTEXT_UNAVAILABLE' });
+  await assert.rejects(env.adapter.upsert({ store: 'players', recordId: 'p', operation: 'upsert', queuedAt: 10, payload: { id: 'p' } }, options), { code: 'CAMPOBASE_CONTEXT_UNAVAILABLE' });
+  assert.equal(env.assertions.transactions, 0);
 });

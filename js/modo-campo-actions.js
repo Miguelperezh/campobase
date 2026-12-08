@@ -1,7 +1,7 @@
 (async () => {
   'use strict';
 
-  const [auth, {createCampoBaseCloudStore}, {buildMutation}] = await Promise.all([
+  const [auth, {createCampoBaseCloudStore}, {buildMutation, stampRecordForWrite}] = await Promise.all([
     import('./auth-manager.js'), import('./supabase-client.js'), import('./sync-core.js'),
   ]);
   const TABLE_STORES = Object.freeze({partidos:'matches',configuracion:'settings',asistencias:'trainings'});
@@ -45,7 +45,7 @@
     const principal=await adapter.prepare(undefined,{expectedContext:context});
     assertContext();
     if(principal.userId!==context.userId || (ownerOnly && principal.delegate))throw new Error('Esta cuenta no tiene permiso para completar el evento.');
-    const options={expectedContext:{...context,ownerUserId:principal.ownerUserId,teamId:principal.teamId}};
+    const options={expectedContext:{...context,ownerUserId:principal.ownerUserId,teamId:principal.teamId,assertCurrent:assertContext}};
     return {assertContext,options,snapshots:new Map()};
   }
 
@@ -66,7 +66,10 @@
 
   async function upsertPayload(table, record, access) {
     access.assertContext();
-    const saved=await adapter.upsert(buildMutation(TABLE_STORES[table],'upsert',record),access.options);
+    const previous = await readPayload(table, record.id, access);
+    access.assertContext();
+    const stamped = stampRecordForWrite(previous, record);
+    const saved = await adapter.upsert(buildMutation(TABLE_STORES[table], 'upsert', stamped, stamped._recordUpdatedAt), access.options);
     access.assertContext();
     if(saved?.applied===false)throw new Error('El registro ha cambiado en otro dispositivo. Conserva tu borrador y vuelve a abrirlo antes de guardar.');
   }

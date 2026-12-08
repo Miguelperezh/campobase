@@ -15,6 +15,8 @@ import {
   canReadStore,
   canWriteDelegateMutation,
   documentUpdatedAt,
+  firebaseTeamPrincipal,
+  canonicalJson,
   mergeMainSettings,
   mergePlayerRecord,
   mergeRecordFields,
@@ -57,7 +59,6 @@ export function createFirebaseCloudStore({
   auth,
   sdk,
   teamId: configuredTeamId = null,
-  legacyUserId = null,
   videoGateway = null,
   prepareCacheMs = 2000,
   now = () => Date.now(),
@@ -68,8 +69,10 @@ export function createFirebaseCloudStore({
   }
 
   let cachedAccess = null;
+  let pendingAccess = null;
   let unsubscribers = [];
   let subscriptionKey = '';
+  let subscriptionActor = null;
   let changeHandler = null;
   let statusHandler = null;
 
@@ -84,69 +87,78 @@ export function createFirebaseCloudStore({
   const deletedManifestRef = teamId => sdk.doc(db, 'teams', teamId, 'syncMeta', 'deleted');
   let deletedManifestCache = null;
   async function deletedManifest(access, tx = null) {
-    if (!tx && deletedManifestCache?.teamId === access.teamId && now() - deletedManifestCache.cachedAt < prepareCacheMs) return deletedManifestCache.payload;
-    const doc = snapshotData(await (tx ? tx.get(deletedManifestRef(access.teamId)) : sdk.getDoc(deletedManifestRef(access.teamId))));
+    if (!tx && deletedManifestCache?.actor === access.actor && deletedManifestCache?.teamId === access.teamId && now() - deletedManifestCache.cachedAt < prepareCacheMs) return deletedManifestCache.payload;
+    const doc = snapshotData(await (tx ? tx.get(deletedManifestRef(access.teamId)) : (sdk.getDocFromServer || sdk.getDoc)(deletedManifestRef(access.teamId))));
     const payload = doc?.payload && typeof doc.payload === 'object' ? doc.payload : {};
-    if (!tx) deletedManifestCache = { teamId: access.teamId, payload, cachedAt: now() };
+    if (!tx) deletedManifestCache = { actor: access.actor, teamId: access.teamId, payload, cachedAt: now() };
     return payload;
   }
 
   function assertExpectedContext(access, expectedContext) {
     if (!expectedContext) return;
     const expectedUserId = expectedContext.userId;
-    if (expectedUserId && expectedUserId !== access.userId && expectedUserId !== legacyUserId) {
+    if (expectedUserId && expectedUserId !== access.userId) {
       throw codedError('La cuenta ha cambiado. Los cambios pendientes permanecen en su cuenta original.', 'CAMPOBASE_AUTH_REQUIRED');
     }
     if (expectedContext.teamId && expectedContext.teamId !== access.teamId) {
       throw codedError('El equipo ha cambiado. Vuelve a entrar.', 'CAMPOBASE_AUTH_REQUIRED');
     }
     if (expectedContext.database) {
-      const allowed = new Set([`campobase_${access.userId}`]);
-      if (legacyUserId) allowed.add(`campobase_${legacyUserId}`);
-      if (!allowed.has(expectedContext.database)) {
+      if (expectedContext.database !== `campobase_${access.userId}`) {
         throw codedError('La base local no corresponde a esta cuenta.', 'CAMPOBASE_AUTH_REQUIRED');
       }
     }
   }
 
-  async function prepare(_unused, { expectedContext, force = false } = {}) {
-    const user = currentUser();
-    if (!user?.uid) throw codedError('Inicia sesión para sincronizar esta cuenta.', 'CAMPOBASE_AUTH_REQUIRED');
-    if (!force && cachedAccess?.userId === user.uid && now() - cachedAccess.cachedAt < prepareCacheMs) {
-      assertExpectedContext(cachedAccess, expectedContext);
-      return publicAccess(cachedAccess);
-    }
+  function assertActor(access, expectedContext) {
+    expectedContext?.assertCurrent?.();
+    if (currentUser() !== access.actor) throw codedError('La cuenta ha cambiado.', 'CAMPOBASE_CONTEXT_CHANGED');
+    assertExpectedContext(access, expectedContext);
+  }
 
-    let teamId = configuredTeamId;
-    if (!teamId) {
-      const profile = snapshotData(await sdk.getDoc(userRef(user.uid)));
-      teamId = profile?.teamId || null;
-    }
-    if (!teamId) {
-      throw codedError('Esta cuenta todavía no está vinculada a un equipo CampoBase.', 'CAMPOBASE_CONTEXT_UNAVAILABLE');
-    }
-    const team = snapshotData(await sdk.getDoc(teamRef(teamId)));
-    const role = team?.memberRoles?.[user.uid];
-    if (!team || !['owner', 'coach', 'delegate'].includes(role)) {
+  async function readAccess(actor) {
+    const read = sdk.getDocFromServer || sdk.getDoc;
+    const profile = snapshotData(await read(userRef(actor.uid)));
+    const teamId = configuredTeamId || profile?.teamId;
+    if (!teamId) throw codedError('Esta cuenta todavía no está vinculada a un equipo CampoBase.', 'CAMPOBASE_CONTEXT_UNAVAILABLE');
+    const team = snapshotData(await read(teamRef(teamId)));
+    const principal = firebaseTeamPrincipal(actor, profile, teamId, team);
+    if (!principal) {
       throw codedError('No se pudo comprobar el equipo de esta cuenta. Tus datos locales se conservan.', 'CAMPOBASE_CONTEXT_UNAVAILABLE');
     }
-    const accessState = team.accessState || 'pending';
     const accessUntilMs = team.accessUntilMs ?? null;
-    if (!['active', 'trial', 'gift_free'].includes(accessState)
+    if (!['active', 'trial', 'gift_free'].includes(team.accessState)
       || (accessUntilMs !== null && Number(accessUntilMs) <= now())) {
       throw codedError('El equipo no tiene acceso activo.', 'CAMPOBASE_PERMISSION_REVOKED');
     }
-    cachedAccess = {
-      userId: user.uid,
-      teamId,
-      ownerUserId: team.ownerUid,
-      role,
-      delegate: role === 'delegate',
-      permissions: normalizePermissions(team.delegatePermissions),
-      cachedAt: now(),
-    };
-    assertExpectedContext(cachedAccess, expectedContext);
-    return publicAccess(cachedAccess);
+    const access = { ...principal, actor, delegate: principal.role === 'delegate',
+      permissions: normalizePermissions(team.delegatePermissions), accessUntilMs, cachedAt: now() };
+    assertActor(access);
+    cachedAccess = access;
+    return access;
+  }
+
+  async function prepare(_unused, options) {
+    const expectedContext = options?.expectedContext && { ...options.expectedContext };
+    return publicAccess(await requireAccess(expectedContext, options?.force));
+  }
+
+  async function requireAccess(expectedContext, force = false) {
+    const actor = currentUser();
+    if (!actor?.uid) throw codedError('Inicia sesión para sincronizar esta cuenta.', 'CAMPOBASE_AUTH_REQUIRED');
+    let access = cachedAccess;
+    if (force || access?.actor !== actor || now() - access.cachedAt >= prepareCacheMs
+        || (access.accessUntilMs !== null && Number(access.accessUntilMs) <= now())) {
+      if (pendingAccess?.actor !== actor) {
+        const promise = readAccess(actor).finally(() => {
+          if (pendingAccess?.promise === promise) pendingAccess = null;
+        });
+        pendingAccess = { actor, promise };
+      }
+      access = await pendingAccess.promise;
+    }
+    assertActor(access, expectedContext);
+    return access;
   }
 
   function publicAccess(access) {
@@ -160,18 +172,8 @@ export function createFirebaseCloudStore({
     };
   }
 
-  async function requireAccess(expectedContext) {
-    await prepare(undefined, { expectedContext });
-    const user = currentUser();
-    if (!cachedAccess || cachedAccess.userId !== user?.uid) {
-      throw codedError('La cuenta ha cambiado.', 'CAMPOBASE_AUTH_REQUIRED');
-    }
-    assertExpectedContext(cachedAccess, expectedContext);
-    return cachedAccess;
-  }
-
   async function readPlayerParts(access, playerId, tx = null) {
-    const get = ref => tx ? tx.get(ref) : sdk.getDoc(ref);
+    const get = ref => tx ? tx.get(ref) : (sdk.getDocFromServer || sdk.getDoc)(ref);
     const canProfile = !access.delegate || access.permissions.includes('plantilla');
     const [profileSnap, photoSnap] = await Promise.all([
       canProfile ? get(playerPrivateRef(access.teamId, playerId)) : null,
@@ -197,11 +199,12 @@ export function createFirebaseCloudStore({
       record = mergePlayerRecord(record, parts.privateProfile, parts.photo);
       updatedAt = Math.max(updatedAt, documentUpdatedAt(parts.profileDoc), documentUpdatedAt(parts.photoDoc));
     } else if (store === 'settings' && recordId === 'main' && !access.delegate) {
-      const get = ref => tx ? tx.get(ref) : sdk.getDoc(ref);
+      const get = ref => tx ? tx.get(ref) : (sdk.getDocFromServer || sdk.getDoc)(ref);
       const ownerDoc = snapshotData(await get(teamPrivateRef(access.teamId, 'mainOwner')));
       record = mergeMainSettings(record, ownerDoc?._cb?.deletedAt ? null : ownerDoc?.payload);
       updatedAt = Math.max(updatedAt, documentUpdatedAt(ownerDoc));
     }
+    if (store === 'settings' && recordId === 'main') record.delegatePermissions = [...access.permissions];
     record._recordUpdatedAt = Math.max(recordUpdatedAt(record), updatedAt);
     return record;
   }
@@ -211,30 +214,38 @@ export function createFirebaseCloudStore({
     const manifest = await deletedManifest(access);
     const deletedAtById = { ...(manifest?.[store] || {}) };
     const deletedIds = Object.keys(deletedAtById);
+    const liveDocuments = [];
     for (const document of documents) {
       const recordId = document?._cb?.recordId ?? document?.payload?.id;
       if (document?._cb?.deletedAt) {
         if (recordId && !deletedIds.includes(String(recordId))) deletedIds.push(String(recordId));
         if (recordId) deletedAtById[String(recordId)] = Math.max(
           Number(deletedAtById[String(recordId)] || 0), Number(document._cb.deletedAt || 0));
-        continue;
+      } else {
+        liveDocuments.push({ document, recordId });
       }
-      let record = await remoteFullRecord(access, store, recordId, document);
-      if (!record) continue;
-      if (access.delegate) {
-        if (store === 'settings' && !readableSettingRecord(record, access.permissions)) continue;
-        record = projectDelegateRecord(store, record, access.permissions);
-      }
-      records.push(record);
+    }
+    // Reads of the private pieces are independent. Bound concurrency avoids
+    // both a round trip per player and a burst for a large squad.
+    for (let index = 0; index < liveDocuments.length; index += 8) {
+      assertActor(access);
+      const batch = await Promise.all(liveDocuments.slice(index, index + 8).map(async ({ document, recordId }) => {
+        const record = await remoteFullRecord(access, store, recordId, document);
+        if (!record || !access.delegate) return record;
+        if (store === 'settings' && !readableSettingRecord(record, access.permissions)) return null;
+        return projectDelegateRecord(store, record, access.permissions);
+      }));
+      records.push(...batch.filter(Boolean));
     }
     return { records, deletedIds, deletedAtById, rowCount: documents.length };
   }
 
   async function getSnapshot(store, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     assertStore(store);
     const access = await requireAccess(expectedContext);
     if (access.delegate && !canReadStore(store, access.permissions)) {
-      return { records: [], deletedIds: [], rowCount: 0, restricted: true, permissions: [...access.permissions] };
+      return { records: [], deletedIds: [], rowCount: 0, restricted: true, readOnlyMirror: true, permissions: [...access.permissions] };
     }
 
     let documents;
@@ -243,11 +254,11 @@ export function createFirebaseCloudStore({
       if (access.permissions.includes('partido') || access.permissions.includes('delegado')) {
         refs.push(recordRef(access.teamId, 'settings', 'live'));
       }
-      const snapshots = await Promise.all(refs.map(ref => sdk.getDoc(ref)));
+      const snapshots = await Promise.all(refs.map(ref => (sdk.getDocFromServer || sdk.getDoc)(ref)));
       documents = snapshots.map(snapshotData).filter(Boolean);
       const types = allowedSettingRecordTypes(access.permissions);
       if (types.length) {
-        const typed = await sdk.getDocs(sdk.query(
+        const typed = await (sdk.getDocsFromServer || sdk.getDocs)(sdk.query(
           storeCollection(access.teamId, 'settings'),
           sdk.where('_cb.recordType', 'in', types),
         ));
@@ -259,11 +270,12 @@ export function createFirebaseCloudStore({
     } else {
       // Firestore does not reliably return explicit-null fields for == null
       // queries; read the collection and let hydrateRecords drop tombstones.
-      const snapshot = await sdk.getDocs(storeCollection(access.teamId, store));
+      const snapshot = await (sdk.getDocsFromServer || sdk.getDocs)(storeCollection(access.teamId, store));
       documents = snapshotDocs(snapshot).map(snapshotData).filter(Boolean);
     }
 
     const result = await hydrateRecords(access, store, documents);
+    assertActor(access, expectedContext);
     if (access.delegate) {
       return { ...result, readOnlyMirror: true, permissions: [...access.permissions] };
     }
@@ -297,6 +309,7 @@ export function createFirebaseCloudStore({
   }
 
   async function shouldApplyMutation(mutation, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     validateMutation(mutation);
     const access = await requireAccess(expectedContext);
     if (access.delegate && !canWriteDelegateMutation(mutation, access.permissions)) return false;
@@ -304,17 +317,19 @@ export function createFirebaseCloudStore({
       sdk.getDoc(recordRef(access.teamId, mutation.store, mutation.recordId)).then(snapshotData),
       deletedManifest(access),
     ]);
+    assertActor(access, expectedContext);
     const deletedAt = Number(manifest?.[mutation.store]?.[mutation.recordId] || 0);
     if (mutation.operation === 'delete') {
       return Number(mutation.queuedAt) >= Math.max(documentUpdatedAt(remote), deletedAt);
     }
     if (!remote?.payload) {
-      return Math.max(Number(mutation.queuedAt || 0), recordUpdatedAt(mutation.payload)) >= deletedAt;
+      return !deletedAt || Math.max(Number(mutation.queuedAt || 0), recordUpdatedAt(mutation.payload)) > deletedAt;
     }
     const remoteFull = await remoteFullRecord(access, mutation.store, mutation.recordId, remote);
+    assertActor(access, expectedContext);
     const effective = effectiveMutationPayload(mutation.payload, mutation.queuedAt);
     const merged = mergeMutationPayload(mutation.store, effective, remoteFull);
-    return JSON.stringify(merged) !== JSON.stringify(remoteFull);
+    return canonicalJson(merged) !== canonicalJson(remoteFull);
   }
 
   function privateEnvelope(store, recordId, payload, updatedAt) {
@@ -322,6 +337,7 @@ export function createFirebaseCloudStore({
   }
 
   async function upsert(mutation, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     validateMutation(mutation);
     if (mutation.operation !== 'upsert') throw new TypeError('upsert necesita una mutación de escritura.');
     const access = await requireAccess(expectedContext);
@@ -330,26 +346,22 @@ export function createFirebaseCloudStore({
     }
 
     const ref = recordRef(access.teamId, mutation.store, mutation.recordId);
-    let applied = false;
-    await sdk.runTransaction(db, async tx => {
+    const applied = await sdk.runTransaction(db, async tx => {
+      assertActor(access, expectedContext);
       const remote = snapshotData(await tx.get(ref));
       const manifest = await deletedManifest(access, tx);
       const manifestDeletedAt = Number(manifest?.[mutation.store]?.[mutation.recordId] || 0);
       const mutationUpdatedAt = Math.max(Number(mutation.queuedAt || 0), recordUpdatedAt(mutation.payload));
-      if (!remote?.payload && manifestDeletedAt && mutationUpdatedAt < manifestDeletedAt) {
-        applied = false;
-        return;
-      }
+      const deletedAt = Math.max(manifestDeletedAt, Number(remote?._cb?.deletedAt || 0));
+      if (!remote?.payload && deletedAt && mutationUpdatedAt <= deletedAt) return false;
       const remoteFull = await remoteFullRecord(access, mutation.store, mutation.recordId, remote, tx);
+      assertActor(access, expectedContext);
       // Field-level merge inside the transaction: fields edited on this
       // device win by their timestamps; newer fields from the other device
       // already in Firestore are preserved.
       const effective = effectiveMutationPayload(mutation.payload, mutation.queuedAt);
-      let payload = mergeMutationPayload(mutation.store, effective, remoteFull);
-      if (remoteFull && JSON.stringify(payload) === JSON.stringify(remoteFull)) {
-        applied = false;
-        return;
-      }
+      const payload = mergeMutationPayload(mutation.store, effective, remoteFull);
+      if (remoteFull && canonicalJson(payload) === canonicalJson(remoteFull)) return false;
       const writeUpdatedAt = Math.max(mutationUpdatedAt, recordUpdatedAt(payload), documentUpdatedAt(remote));
       payload._recordUpdatedAt = writeUpdatedAt;
 
@@ -381,18 +393,14 @@ export function createFirebaseCloudStore({
         });
         assertDocumentSize(publicDoc, 'Ajustes principales');
         tx.set(ref, publicDoc);
-        if (Object.keys(split.security).length) {
-          const securityDoc = privateEnvelope('settings', 'security', split.security, mutation.queuedAt);
-          assertDocumentSize(securityDoc, 'Seguridad del equipo');
-          tx.set(teamPrivateRef(access.teamId, 'security'), securityDoc);
-        }
         if (Object.keys(split.owner).length) {
           const ownerDoc = privateEnvelope('settings', 'mainOwner', split.owner, mutation.queuedAt);
           assertDocumentSize(ownerDoc, 'Datos privados de ajustes');
           tx.set(teamPrivateRef(access.teamId, 'mainOwner'), ownerDoc);
         }
         if (Array.isArray(payload.delegatePermissions)
-          && JSON.stringify(payload.delegatePermissions) === JSON.stringify(mutation.payload.delegatePermissions)) {
+          && canonicalJson(payload.delegatePermissions) !== canonicalJson(access.permissions)
+          && canonicalJson(payload.delegatePermissions) === canonicalJson(mutation.payload.delegatePermissions)) {
           // Permissions live on the team document because Security Rules can
           // authorize from there without trusting a client-writable settings
           // projection. tx.update is part of the injected SDK surface in the
@@ -400,7 +408,7 @@ export function createFirebaseCloudStore({
           const permissions = normalizePermissions(payload.delegatePermissions);
           if (typeof tx.update === 'function') tx.update(teamRef(access.teamId), { delegatePermissions: permissions });
           else tx.set(teamRef(access.teamId), { delegatePermissions: permissions }, { merge: true });
-          access.permissions = permissions;
+
         }
       } else {
         const document = recordEnvelope({
@@ -418,12 +426,15 @@ export function createFirebaseCloudStore({
         });
         deletedManifestCache = null;
       }
-      applied = true;
+      return true;
     });
+    assertActor(access, expectedContext);
+    if (applied) { cachedAccess = null; deletedManifestCache = null; }
     return { applied };
   }
 
   async function remove(mutation, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     validateMutation(mutation);
     if (mutation.operation !== 'delete') throw new TypeError('remove necesita una mutación de borrado.');
     const access = await requireAccess(expectedContext);
@@ -431,10 +442,13 @@ export function createFirebaseCloudStore({
       throw codedError('El delegado no puede borrar registros.', 'CAMPOBASE_PERMISSION_REVOKED');
     }
     const ref = recordRef(access.teamId, mutation.store, mutation.recordId);
-    let applied = false;
-    await sdk.runTransaction(db, async tx => {
+    const applied = await sdk.runTransaction(db, async tx => {
+      assertActor(access, expectedContext);
       const remote = snapshotData(await tx.get(ref));
-      if (remote && Number(mutation.queuedAt) < documentUpdatedAt(remote)) return;
+      const manifest = await deletedManifest(access, tx);
+      assertActor(access, expectedContext);
+      if (Number(mutation.queuedAt) < Math.max(documentUpdatedAt(remote),
+        Number(manifest?.[mutation.store]?.[mutation.recordId] || 0))) return false;
       tx.set(ref, recordEnvelope({
         store: mutation.store,
         recordId: mutation.recordId,
@@ -453,7 +467,6 @@ export function createFirebaseCloudStore({
           }));
         }
       }
-      const manifest = await deletedManifest(access, tx);
       const nextManifest = clone(manifest);
       nextManifest[mutation.store] ??= {};
       nextManifest[mutation.store][mutation.recordId] = Number(mutation.queuedAt);
@@ -462,8 +475,10 @@ export function createFirebaseCloudStore({
         _cb: { schemaVersion: 1, store: 'settings', recordId: 'deleted', recordType: 'deletedManifest', updatedAt: Number(mutation.queuedAt), deletedAt: null },
       });
       deletedManifestCache = null;
-      applied = true;
+      return true;
     });
+    assertActor(access, expectedContext);
+    if (applied) { cachedAccess = null; deletedManifestCache = null; }
     return { applied };
   }
 
@@ -471,6 +486,7 @@ export function createFirebaseCloudStore({
     const current = unsubscribers;
     unsubscribers = [];
     subscriptionKey = '';
+    subscriptionActor = null;
     changeHandler = null;
     statusHandler = null;
     for (const unsubscribe of current) {
@@ -481,19 +497,21 @@ export function createFirebaseCloudStore({
   async function subscribeToChanges(onChange, onStatus) {
     if (typeof onChange !== 'function') throw new TypeError('La sincronización en tiempo real necesita un manejador de cambios.');
     const access = await requireAccess();
-    const key = JSON.stringify([access.userId, access.teamId, access.role, access.permissions]);
-    if (unsubscribers.length && subscriptionKey === key) {
+    const key = JSON.stringify([access.authUid, access.teamId, access.role, access.permissions]);
+    if (unsubscribers.length && subscriptionKey === key && subscriptionActor === access.actor) {
       changeHandler = onChange;
       statusHandler = typeof onStatus === 'function' ? onStatus : null;
       return { ownerUserId: access.ownerUserId, reused: true };
     }
     await stopRealtimeChanges();
+    assertActor(access);
     changeHandler = onChange;
     statusHandler = typeof onStatus === 'function' ? onStatus : null;
     subscriptionKey = key;
+    subscriptionActor = access.actor;
 
     const emit = (store, change) => {
-      if (subscriptionKey !== key) return;
+      if (subscriptionKey !== key || currentUser() !== access.actor) return;
       const doc = change?.doc;
       changeHandler?.({
         table: store,
@@ -502,17 +520,18 @@ export function createFirebaseCloudStore({
       });
     };
     const onError = error => {
-      if (subscriptionKey !== key) return;
+      if (subscriptionKey !== key || currentUser() !== access.actor) return;
       statusHandler?.('CHANNEL_ERROR', error);
     };
     const listen = (store, target) => {
       const unsubscribe = sdk.onSnapshot(target, snapshot => {
+        if (subscriptionKey !== key || currentUser() !== access.actor || snapshot.metadata?.fromCache || snapshot.metadata?.hasPendingWrites) return;
         statusHandler?.('SUBSCRIBED', null);
         const changes = typeof snapshot.docChanges === 'function' ? snapshot.docChanges() : [];
         if (!changes.length) {
-          // Initial snapshot: db.js performs its own snapshot reconciliation;
-          // still notify once so a foreground resume can schedule a sync.
-          changeHandler?.({ table: store, eventType: 'INITIAL', id: null });
+          cachedAccess = null;
+          deletedManifestCache = null;
+          changeHandler?.({ table: store, eventType: 'UPDATE', id: snapshot.id || null });
           return;
         }
         for (const change of changes) emit(store, change);
@@ -520,6 +539,7 @@ export function createFirebaseCloudStore({
       unsubscribers.push(unsubscribe);
     };
 
+    listen('settings', teamRef(access.teamId));
     for (const store of STORES) {
       if (access.delegate && !canReadStore(store, access.permissions)) continue;
       if (access.delegate && store === 'settings') {
@@ -542,6 +562,7 @@ export function createFirebaseCloudStore({
   }
 
   async function uploadVideo(path, file, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     const access = await requireAccess(expectedContext);
     if (access.delegate) throw new Error('Solo el entrenador puede cambiar los vídeos.');
     if (!videoGateway?.upload) {
@@ -554,6 +575,7 @@ export function createFirebaseCloudStore({
   }
 
   async function removeVideo(path, { expectedContext } = {}) {
+    expectedContext = expectedContext && { ...expectedContext };
     const access = await requireAccess(expectedContext);
     if (access.delegate) throw new Error('Solo el entrenador puede cambiar los vídeos.');
     if (!videoGateway?.remove) {

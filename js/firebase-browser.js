@@ -35,28 +35,11 @@ async function loadFirebaseOnce(config) {
   ]);
   const app = appModule.getApps?.().find(item => item.options?.projectId === config.projectId)
     || appModule.initializeApp(config);
+  // The app already keeps its authorized snapshots and offline queue in
+  // account-scoped IndexedDB. A shared Firestore cache is unnecessary.
   const auth = authModule.getAuth(app);
-  try {
-    // Persistent session across reloads/restarts on this device.
-    await authModule.setPersistence(auth, authModule.browserLocalPersistence);
-  } catch (error) {
-    console.warn('Firebase Auth sin persistencia local explícita:', error);
-  }
-  let db;
-  try {
-    db = firestoreModule.initializeFirestore(app, {
-      localCache: firestoreModule.persistentLocalCache({
-        tabManager: firestoreModule.persistentMultipleTabManager(),
-      }),
-    });
-  } catch (error) {
-    // Some embedded/private browsers cannot open Firestore's persistent
-    // cache. CampoBase's own IndexedDB queue still provides offline use.
-    if (!/already been called/.test(error?.message || '')) {
-      console.warn('Firestore sin caché persistente; se conserva la cola local de CampoBase:', error);
-    }
-    db = firestoreModule.getFirestore(app);
-  }
+  await authModule.setPersistence(auth, authModule.browserSessionPersistence);
+  const db = firestoreModule.initializeFirestore(app, { ignoreUndefinedProperties: true });
   cached = { app, auth, db, authModule, firestoreModule, config };
   return cached;
 }
@@ -72,6 +55,8 @@ export async function createCampoBaseCloudStore({
     doc: firestoreModule.doc,
     collection: firestoreModule.collection,
     getDoc: firestoreModule.getDoc,
+    getDocFromServer: firestoreModule.getDocFromServer,
+    getDocsFromServer: firestoreModule.getDocsFromServer,
     getDocs: firestoreModule.getDocs,
     query: firestoreModule.query,
     where: firestoreModule.where,
@@ -113,13 +98,8 @@ export async function updateFirebasePassword(config, password) {
   return authModule.updatePassword(auth.currentUser, String(password));
 }
 
-export async function waitForFirebaseUser(config, timeoutMs = 8000) {
-  const { auth, authModule } = await loadFirebase(config);
-  if (auth.currentUser) return auth.currentUser;
-  return new Promise(resolve => {
-    let done = false;
-    const finish = user => { if (!done) { done = true; unsubscribe(); resolve(user || null); } };
-    const unsubscribe = authModule.onAuthStateChanged(auth, finish);
-    setTimeout(() => finish(auth.currentUser || null), timeoutMs);
-  });
+export async function waitForFirebaseUser(config) {
+  const { auth } = await loadFirebase(config);
+  await auth.authStateReady();
+  return auth.currentUser || null;
 }

@@ -26,10 +26,12 @@ test('recargar conserva la sesión segura de la pestaña y evita expulsar al usu
 });
 
 
-test('una sesión Supabase válida recupera el enlace local sin abrir una base vacía', async () => {
-  const client = await projectFile('js/supabase-client.js');
-  assert.match(client, /if \(user\?\.id && !boundUserId\)[\s\S]*setBoundSaasUserId\(user\.id\)/);
-  assert.match(client, /Recuperamos ese enlace desde la sesión|reconstruimos ese enlace desde la sesión/i);
+test('el usuario local se vincula solo después de comprobar el PIN y la identidad de Firebase', async () => {
+  const app = await projectFile('js/app.js');
+  const login = app.slice(app.indexOf('async function completePinLogin'), app.indexOf('function loginWithPin'));
+  assert.match(login, /await signInWithCampoBasePin.*\n\s*assertCurrent\(\);/);
+  assert.match(login, /const role = authorization[\s\S]*setBoundSaasUserId\(session\.user\.id\)[\s\S]*await synchronizeCloud\(\{ authenticated: true \}\)/);
+  assert.match(login, /if \(!result\?\.online\) throw/);
 });
 
 test('si hay sesión válida y PIN del equipo, se conserva la sesión y se pide PIN', async () => {

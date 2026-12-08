@@ -28,7 +28,7 @@ function buttonMarkup(id = BUTTON_ID) {
   button.id = id;
   button.type = 'button';
   button.className = 'secondary compact';
-  button.textContent = 'Sincronizar';
+  button.textContent = 'Actualizar';
   button.title = 'Sincronizar datos sin salir de CampoBase';
   button.setAttribute('aria-label', 'Actualizar y sincronizar datos');
   return button;
@@ -47,7 +47,7 @@ async function refreshNow(button) {
   const token = {};
   const current = () => context === refreshContext();
   if (button) refreshButtons.set(button, token);
-  if (button) { button.disabled = true; button.textContent = 'Sincronizando…'; }
+  if (button) { button.disabled = true; button.textContent = 'Actualizando…'; }
   const promise = (async () => {
     try {
       const activeView = document.querySelector('.view.active')?.id || '';
@@ -56,7 +56,7 @@ async function refreshNow(button) {
       if (role) sessionStorage.setItem('campobase.sessionRole', role);
       const app = window.__campobase;
       if (app?.synchronizeCloud) {
-        const result = await app.synchronizeCloud();
+        const result = await app.synchronizeCloud({ force: true });
         if (!current() || result?.contextChanged || result?.accessChanged) return;
         // synchronizeCloud owns refresh/renderOrDefer. A manual update must not
         // reconstruct a form or live substitutions which the user is editing.
@@ -73,7 +73,7 @@ async function refreshNow(button) {
       } else {
         // Compatibility for a previous bundle, still preserving the editor and
         // the identity captured before the request.
-        const result = await syncFromCloud();
+        const result = await syncFromCloud({ force: true });
         if (!current() || result?.contextChanged || result?.accessChanged) return;
         await app?.refresh?.();
       }
@@ -89,7 +89,7 @@ async function refreshNow(button) {
       if (button) button.title = error.message || 'No se pudo actualizar; vuelve a intentarlo.';
       window.__campobase?.toast?.('No se pudo actualizar. Tus datos se conservan; puedes volver a intentarlo.');
     } finally {
-      if (button && refreshButtons.get(button) === token) { button.disabled = false; button.textContent = 'Sincronizar'; }
+      if (button && refreshButtons.get(button) === token) { button.disabled = false; button.textContent = 'Actualizar'; }
     }
   })().finally(() => { if (manualRefreshPromise === promise) manualRefreshPromise = null; });
   manualRefreshPromise = promise;
@@ -298,7 +298,8 @@ async function hydrateCustomExercises({ attempts = 1 } = {}) {
   hydrationPromise = (async () => {
     let cloudReady = false;
     for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
-      const result = await syncFromCloud().catch(() => null);
+      const result = await (typeof window === 'undefined'
+        ? syncFromCloud() : window.__campobase?.synchronizeCloud?.())?.catch(() => null);
       if (result?.online === true) { cloudReady = true; break; }
       if (attempt < attempts - 1) await delay(150);
     }
@@ -485,7 +486,7 @@ async function install() {
   if (list) new MutationObserver(patchSoon).observe(list, { childList: true, subtree: true });
   restoreExercisesViewAfterSave();
 
-  // Arranque local-first: no bloquear la UI esperando Supabase.
+  // Arranque local-first: no bloquear la UI esperando la identidad o la nube.
   await readCustomExercises().catch(() => []);
   patchSoon();
 

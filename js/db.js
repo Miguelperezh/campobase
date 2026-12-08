@@ -1,3 +1,4 @@
+import { canonicalJson, MAIN_SECRET_FIELDS, MAIN_NEVER_STORE_FIELDS } from './firebase-model.js';
 import {canWriteMutation} from '../supabase/functions/_shared/delegate-policy.mjs';
 import { buildMutation, mergeCloudRecord, mergeLocalRecordForWrite, reconcileCloudSnapshot, recordUpdatedAt, stampRecordForWrite } from './sync-core.js?v=20261009-postgame-sync-1';
 import { demoDatabaseName, isDemoSessionActive } from './demo-session-core.js?v=20261022-pilot-safety-1';
@@ -79,7 +80,7 @@ async function contextDatabase(context) {
   assertStorageContext(context,database.name);
   return database;
 }
-const cloudOptions=context=>({expectedContext:{userId:context.userId,database:context.database,pinRevision:context.pinRevision}});
+const cloudOptions=context=>({expectedContext:{userId:context.userId,database:context.database,pinRevision:context.pinRevision,assertCurrent:()=>assertStorageContext(context)}});
 
 export function currentDatabaseName() {
   return activeDatabaseName;
@@ -516,7 +517,7 @@ async function flushQueuedMutations(context) {
     if (mutation.blockedAt) continue;
     if (mutation.store === 'settings' && (mutation.recordId === IMPORT_RECOVERY_ID || isLocalRecovery(mutation.payload))) continue;
     try {
-      const shouldApply = typeof cloudStore?.shouldApplyMutation === 'function'
+      const shouldApply = !adapter.atomicMutations && typeof adapter.shouldApplyMutation === 'function'
         ? await adapter.shouldApplyMutation(mutation,cloudOptions(context))
         : true;
       assertActor();
@@ -594,13 +595,13 @@ async function replaceLocalStore(store, cloudRecords, deletedIds = [], mirror = 
       reconciled = true;
       try {assertStorageContext(context,db.name);} catch(error) {transaction.abort();reject(error);return;}
 
-      if (store === 'players' && (!cloudRecords || cloudRecords.length === 0) && localRecords.length > 0 && !deletedIds.length) {
+      if (!mirror && store === 'players' && (!cloudRecords || cloudRecords.length === 0) && localRecords.length > 0 && !deletedIds.length) {
         console.warn('Protección activa: se omite vaciado local de jugadores sin confirmación explícita del servidor.');
         return;
       }
 
       const localRecovery = store === 'settings' ? localRecords.filter(isLocalRecovery) : [];
-      const allowedPending = pendingMutations.filter(m => !(m.store === 'settings' && (m.recordId === IMPORT_RECOVERY_ID || isLocalRecovery(m.payload))) && (!mirror || canWriteMutation(m,mirror.permissions||[])));
+      const allowedPending = pendingMutations.filter(m => !m.blockedAt && !(m.store === 'settings' && (m.recordId === IMPORT_RECOVERY_ID || isLocalRecovery(m.payload))) && (!mirror || canWriteMutation(m,mirror.permissions||[])));
       // The delegate receives a filtered replica, never an initial seed or owner settings merge.
       const localIds = knownPlayer ? new Set(localRecords.map(record => record.id)) : null;
       const incoming = knownPlayer ? cloudRecords.filter(record => localIds.has(record.id) || !knownPlayer(record.id)) : cloudRecords;
@@ -650,19 +651,7 @@ async function queueInitialRecords(store, records, context=storageContext()) {
   await transactionDone(transaction);
 }
 
-async function queueMergedRecords(store, records, context=storageContext()) {
-  const visible = visibleRecords(store, records);
-  if (!visible.length) return;
-  const db = await contextDatabase(context);
-  const transaction = db.transaction(SYNC_QUEUE, 'readwrite');
-  const queue = transaction.objectStore(SYNC_QUEUE);
-  for (const record of visible) {
-    queue.put(buildMutation(store, 'upsert', record, recordUpdatedAt(record) || Date.now()));
-  }
-  await transactionDone(transaction);
-}
-
-export async function syncFromCloud() {
+export async function syncFromCloud({ force = false } = {}) {
   const context=storageContext(), adapter=cloudStore;
   const assertActor=()=>{assertStorageContext(context);if(adapter!==cloudStore){const error=new Error('La conexión de la cuenta ha cambiado.');error.code='CAMPOBASE_CONTEXT_CHANGED';throw error;}};
   const key=JSON.stringify(context);
@@ -671,7 +660,7 @@ export async function syncFromCloud() {
     // Serialize storage work, but never return a previous account's outcome.
     try {await syncPromise;} catch {/* Its original caller owns that error. */}
     assertActor();
-    return syncFromCloud();
+    return syncFromCloud({ force });
   }
   syncContextKey=key;
   if (isReadOnlyPreview()) {
@@ -707,87 +696,74 @@ export async function syncFromCloud() {
     try {
       const syncUserId = context.userId;
       assertActor();
-      await flushSyncQueue(cloudOptions(context));
+      const access = await adapter.prepare?.(undefined, { ...cloudOptions(context), force });
+      assertActor();
+      if (access?.role === 'owner') {
+        // Only a proven owner can examine the old owner's database. Pending
+        // changes are transferred before the first upload.
+        await mergeMissingLegacyRecordsIntoBoundDatabase(context);
+        await recoverLegacyPendingMutations({ automatic: true });
+      }
       if (queuedUploadPromise) await queuedUploadPromise;
       assertActor();
-      if (getBoundSaasUserId() !== syncUserId) return {online:false,changed:false,accessChanged:true};
-      // Divergence recovery: merge proven legacy-device records/queue into
-      // the bound account before downloading, so computer-only staff/photo
-      // changes upload instead of being overwritten by the mobile snapshot.
-      await mergeMissingLegacyRecordsIntoBoundDatabase(context).catch(error => {
-        if (error?.code === 'CAMPOBASE_CONTEXT_CHANGED') throw error;
-        console.warn('No se pudo fusionar el almacenamiento local anterior:', error);
-      });
-      await recoverLegacyPendingMutations().catch(error => {
-        if (error?.code === 'CAMPOBASE_CONTEXT_CHANGED') throw error;
-        // Unlinked legacy data stays separate; bound queue already flushed.
-      });
       await flushSyncQueue(cloudOptions(context));
-      if (queuedUploadPromise) await queuedUploadPromise;
       assertActor();
-      if (getBoundSaasUserId() !== syncUserId) return {online:false,changed:false,accessChanged:true};
+
+      // Capture player keys before starting the download so a confirmed local
+      // delete cannot be reinserted by a snapshot already underway.
+      const knownPlayer = await playerKeysBeforeDownload(context);
+      const snapshots = await Promise.all(STORES.map(store => adapter.getSnapshot(store, cloudOptions(context))));
+      assertActor();
       let downloaded = 0;
       let hasChanges = false;
-      for (const store of STORES) {
-        assertActor();
-        const knownPlayer = store === 'players' ? await playerKeysBeforeDownload(context) : null;
-        assertActor();
-        const snapshot = await adapter.getSnapshot(store,cloudOptions(context));
-          assertActor();
+      for (const [index, store] of STORES.entries()) {
+        const snapshot = snapshots[index];
         if (getBoundSaasUserId() !== syncUserId) return {online:false,changed:false,accessChanged:true};
         const localRecords = await localGetAll(store,context);
         assertActor();
-        if (snapshot.restricted) continue;
+        if (snapshot.restricted && !snapshot.readOnlyMirror) continue;
         if (snapshot.readOnlyMirror) {
-          if (JSON.stringify(localRecords) !== JSON.stringify(snapshot.records)) {
+          if (canonicalJson(localRecords) !== canonicalJson(snapshot.records)) {
             await replaceLocalStore(store,snapshot.records,snapshot.deletedIds||[],snapshot,context);
             hasChanges = true;
           }
           downloaded += snapshot.records.length;
           continue;
         }
-        if (snapshot.rowCount === 0 && localRecords.length) {
-          await queueInitialRecords(store, localRecords,context);
-          await flushSyncQueue(cloudOptions(context));
-          continue;
-        }
-        // Per-record/per-field merge for every store. Local fields newer
-        // than the snapshot (computer) are queued back up; cloud fields
-        // newer than local (mobile) are kept in the merged snapshot.
-        {
-          const localById = new Map(localRecords.map((record) => [record.id, record]));
-          const repaired = [];
-          snapshot.records = snapshot.records.map((cloudRecord) => {
-            const merged = mergeCloudRecord(store, localById.get(cloudRecord.id), cloudRecord);
-            if (JSON.stringify(merged) !== JSON.stringify(cloudRecord)) repaired.push(merged);
-            return merged;
-          });
-          if (repaired.length) {
-            await queueMergedRecords(store, repaired, context);
-            await flushSyncQueue(cloudOptions(context));
-          }
-        }
+        const localById = new Map(localRecords.map(record => [record.id, record]));
+        const repaired = [];
+        snapshot.records = snapshot.records.map(cloudRecord => {
+          const merged = mergeCloudRecord(store, localById.get(cloudRecord.id), cloudRecord);
+          const visible = record => {
+            if (store !== 'settings' || record.id !== 'main') return record;
+            return Object.fromEntries(Object.entries(record).filter(([field]) =>
+              !MAIN_SECRET_FIELDS.includes(field) && !MAIN_NEVER_STORE_FIELDS.includes(field)));
+          };
+          if (canonicalJson(visible(merged)) !== canonicalJson(visible(cloudRecord))) repaired.push(merged);
+          return merged;
+        });
+        if (repaired.length) await queueInitialRecords(store, repaired, context);
         const cloudIds = new Set(snapshot.records.map((r) => r.id));
         const deletedIds = new Set(snapshot.deletedIds || []);
         const deletedAtById = snapshot.deletedAtById || {};
-        const missingFromCloud = localRecords.filter((r) => !cloudIds.has(r.id)
-          && (!deletedIds.has(r.id) || recordUpdatedAt(r) > Number(deletedAtById[r.id] || 0)));
+        const missingFromCloud = localRecords.filter(record => !cloudIds.has(record.id) && !deletedIds.has(record.id));
         if (missingFromCloud.length > 0) {
           await queueInitialRecords(store, missingFromCloud,context);
-          await flushSyncQueue(cloudOptions(context));
         }
         const areEquivalent = (() => {
           if (localRecords.length !== snapshot.records.length) return false;
           if (localRecords.length === 0) return true;
           const sortById = (list) => [...list].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
-          return JSON.stringify(sortById(localRecords)) === JSON.stringify(sortById(snapshot.records));
+          return canonicalJson(sortById(localRecords)) === canonicalJson(sortById(snapshot.records));
         })();
         if (!areEquivalent) {
           hasChanges = true;
-          await replaceLocalStore(store, snapshot.records, snapshot.deletedIds || [],null,context,knownPlayer,snapshot.deletedAtById || {});
+          await replaceLocalStore(store, snapshot.records, snapshot.deletedIds || [],null,context,store === 'players' ? knownPlayer : null,deletedAtById);
         }
         downloaded += snapshot.records.length;
       }
+      assertActor();
+      await flushSyncQueue(cloudOptions(context));
       assertActor();
       const pending = (await localGetAll(SYNC_QUEUE,context)).length;
       return { online: true, pending, downloaded, changed: hasChanges, uploadError: pending ? lastUploadError?.message || '' : '' };
@@ -854,39 +830,41 @@ async function mergeMissingLegacyRecordsIntoBoundDatabase(context=storageContext
   if (legacyMergeDoneFor.has(mergeKey)) return { recovered: 0, alreadyMerged: true };
   const legacyDb=await legacyDatabaseForOwner(context);
   if(!legacyDb)return {recovered:0,unlinkedLegacy:true};
-  legacyMergeDoneFor.add(mergeKey);
-  const targetDb=await contextDatabase(context);
-  let recovered=0;
-  for(const storeName of STORES) {
-    const legacyRecords=await requestResult(legacyDb.transaction(storeName,'readonly').objectStore(storeName).getAll());
-    assertStorageContext(context,targetDb.name);
-    const sourceRecords=storeName==='settings' ? legacyRecords.filter(isRecoverableLegacySetting) : legacyRecords;
-    if(!sourceRecords.length)continue;
-    const current=await requestResult(targetDb.transaction(storeName,'readonly').objectStore(storeName).getAll());
-    assertStorageContext(context,targetDb.name);
-    const currentById=new Map((current || []).map(record=>[record.id,record]));
-    const mergedRecords=[];
-    for(const record of sourceRecords){
-      if(!record?.id)continue;
-      const existing=currentById.get(record.id);
-      const merged=existing ? mergeCloudRecord(storeName, record, existing) : structuredClone(record);
-      if(!existing || JSON.stringify(merged)!==JSON.stringify(existing)){
-        mergedRecords.push(merged);
+  const targetDb = await contextDatabase(context);
+  let recovered = 0;
+  for (const storeName of STORES) {
+    const legacyRecords = await requestResult(legacyDb.transaction(storeName, 'readonly').objectStore(storeName).getAll());
+    assertStorageContext(context, targetDb.name);
+    const sourceRecords = storeName === 'settings' ? legacyRecords.filter(isRecoverableLegacySetting) : legacyRecords;
+    if (!sourceRecords.length) continue;
+    const tx = targetDb.transaction([storeName, SYNC_QUEUE], 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore(storeName);
+    const queue = tx.objectStore(SYNC_QUEUE);
+    const [current, pending] = await Promise.all([requestResult(store.getAll()), requestResult(queue.getAllKeys())]);
+    try {
+      assertStorageContext(context, targetDb.name);
+      const byId = new Map(current.map(record => [record.id, record]));
+      const pendingIds = new Set(pending);
+      for (const record of sourceRecords) {
+        if (!record?.id || pendingIds.has(`${storeName}:${record.id}`)) continue;
+        const existing = byId.get(record.id);
+        const merged = existing ? mergeCloudRecord(storeName, record, existing) : record;
+        if (canonicalJson(merged) === canonicalJson(existing)) continue;
+        // The cloud snapshot and its tombstones decide whether a recovered
+        // local record is eligible to upload. Do not manufacture a new edit.
+        store.put(merged);
         recovered++;
       }
+    } catch (error) {
+      tx.abort();
+      await done.catch(() => {});
+      throw error;
     }
-    if(!mergedRecords.length)continue;
-    await new Promise((resolve,reject)=>{
-      const tx=targetDb.transaction([storeName,SYNC_QUEUE],'readwrite');
-      const store=tx.objectStore(storeName), queue=tx.objectStore(SYNC_QUEUE);
-      for(const record of mergedRecords){
-        store.put(structuredClone(record));
-        queue.put(buildMutation(storeName,'upsert',record,recordUpdatedAt(record) || Date.now()));
-      }
-      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error || new Error('Recuperación cancelada.'));
-    });
-    assertStorageContext(context,targetDb.name);
+    await done;
   }
+  assertStorageContext(context, targetDb.name);
+  legacyMergeDoneFor.add(mergeKey);
   if(recovered)notifyDataChanged(STORES,'legacy-local-recovery');
   return {recovered};
 }
@@ -896,7 +874,8 @@ function isCloudServiceRestricted(error) {
   const message = String(error?.message || '');
   return status === 402
     || /exceed_(cached_)?egress_quota/i.test(message)
-    || /service for this project is restricted/i.test(message);
+    || /service for this project is restricted/i.test(message)
+    || error?.code === 'resource-exhausted';
 }
 
 export async function getLocalPinSettingsCandidates() {
@@ -949,7 +928,8 @@ export async function getSyncDiagnostics() {
   const activeName = context.database;
   const pending = await queueFromDatabaseName(activeName);
   assertStorageContext(context);
-  const legacyPending = activeName === REAL_DB_NAME ? pending : await queueFromDatabaseName(REAL_DB_NAME);
+  const legacyPending = activeName === REAL_DB_NAME ? pending
+    : context.role === 'delegate' ? [] : await queueFromDatabaseName(REAL_DB_NAME);
   assertStorageContext(context);
   const blocked = pending.filter(mutation => Boolean(mutation.blockedAt)).length;
   return {
@@ -964,13 +944,14 @@ export async function getSyncDiagnostics() {
   };
 }
 
-export async function recoverLegacyPendingMutations() {
+export async function recoverLegacyPendingMutations({ automatic = false } = {}) {
   const context=storageContext(),adapter=cloudStore;
   const principal=await adapter?.prepare?.(undefined,cloudOptions(context));
   assertStorageContext(context);
   if(principal?.delegate || globalThis.__campobase?.state?.role==='delegate')throw new Error('Solo el titular puede recuperar datos anteriores.');
   if(principal?.userId && principal.userId!==context.userId)throw new Error('La cuenta ha cambiado.');
-  const legacyDb=await legacyDatabaseForOwner(context,true);
+  const legacyDb=await legacyDatabaseForOwner(context,!automatic);
+  if (!legacyDb) return { recovered: 0 };
   const legacyMutations=await requestResult(legacyDb.transaction(SYNC_QUEUE,'readonly').objectStore(SYNC_QUEUE).getAll());
   assertStorageContext(context);
   if(!legacyMutations.length)return {recovered:0};
@@ -985,6 +966,7 @@ export async function recoverLegacyPendingMutations() {
   });
   const uploaded=await flushSyncQueue(cloudOptions(context));
   assertStorageContext(context);
+  if (!uploaded && automatic) return { recovered: 0, pendingLegacy: legacyMutations.length };
   if(!uploaded)throw new Error('No se pudo confirmar la recuperación en la nube. Los cambios siguen conservados en ambos almacenamientos; vuelve a sincronizar con conexión.');
   const pending=await requestResult(targetDb.transaction(SYNC_QUEUE,'readonly').objectStore(SYNC_QUEUE).getAll());
   assertStorageContext(context);

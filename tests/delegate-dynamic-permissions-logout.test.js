@@ -12,7 +12,7 @@ const [appCode, cssCode, navCode, html] = await Promise.all([
 test('la pantalla de login no revela el PIN del delegado (0000) ni PINs en texto de ayuda', () => {
   // En app.js el mensaje de ayuda no filtra "0000" ni números de PIN
   assert.doesNotMatch(appCode, /auth-help.*?\(0000\)/);
-  assert.match(appCode, /Configura tus PIN de acceso para proteger la aplicación\./);
+  assert.match(appCode, /Introduce tu PIN de acceso\./);
   assert.match(appCode, /Introduce tu PIN de acceso\./);
 
   // En index.html el texto de ayuda es neutro y seguro
@@ -37,7 +37,11 @@ test('el delegado tiene cabecera con botón visible de Cerrar sesión en cualqui
 test('logoutUser elimina SESSION_ROLE_KEY y restaura el estado limpio de la app', () => {
   assert.match(appCode, /async function logoutUser\(\)/);
   assert.match(appCode, /sessionStorage\.removeItem\(SESSION_ROLE_KEY\);/);
-  assert.match(appCode, /document\.body\.classList\.remove\('delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo'\);/);
+  const logout = appCode.slice(appCode.indexOf('async function logoutUser'), appCode.indexOf('function hasAuthorizedOwnerCopy'));
+  for (const mode of ['delegate-mode', 'saas-delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo']) {
+    assert.match(logout, new RegExp(`classList\\.remove\\([^;]*'${mode}'`));
+  }
+  assert.match(logout, /stopRealtimeChanges/);
   assert.match(appCode, /restoreNormalNavUi\(\);/);
   assert.match(appCode, /showAuth\(\);/);
 });

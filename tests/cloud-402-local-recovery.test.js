@@ -5,19 +5,19 @@ import { readFile } from 'node:fs/promises';
 const db = await readFile(new URL('../js/db.js', import.meta.url), 'utf8');
 const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
 
-test('un 402 de Supabase no sustituye ni vacía la base local', () => {
+test('una limitación de Firebase no sustituye ni vacía la base local', () => {
   assert.match(db, /function isCloudServiceRestricted\(error\)/);
-  assert.match(db, /status === 402/);
+  assert.match(db, /error\?\.code === 'resource-exhausted'/);
   assert.match(db, /mergeMissingLegacyRecordsIntoBoundDatabase/);
   assert.match(db, /cloudRestricted:\s*true/);
 });
 
-test('la recuperación legacy solo añade IDs ausentes y nunca limpia el destino', () => {
+test('la recuperación legacy conserva la cola pendiente y nunca limpia el destino', () => {
   assert.match(db, /legacyDatabaseForOwner\(context\)/);
   assert.match(db, /main\?\.saasUserId/);
-  assert.match(db, /storeName!=='settings' && current\.length/);
-  assert.match(db, /if\(record\?\.id && !ids\.has\(record\.id\)\)/);
-  assert.match(db, /store\.put\(structuredClone\(record\)\)/);
+  assert.match(db, /pendingIds\.has\(`\$\{storeName\}:\$\{record\.id\}`\)/);
+  assert.match(db, /existing \? mergeCloudRecord\(storeName, record, existing\)/);
+  assert.match(db, /store\.put\(merged\)/);
   const recoveryStart = db.indexOf('async function mergeMissingLegacyRecordsIntoBoundDatabase');
   const recoveryEnd = db.indexOf('function isCloudServiceRestricted', recoveryStart);
   const recovery = db.slice(recoveryStart, recoveryEnd);
@@ -26,11 +26,11 @@ test('la recuperación legacy solo añade IDs ausentes y nunca limpia el destino
 });
 
 test('la interfaz avisa de cuota restringida y sigue refrescando datos locales recuperados', () => {
-  assert.match(app, /Supabase está temporalmente restringido por cuota/);
+  assert.match(app, /La conexión con Firebase está temporalmente limitada/);
   assert.match(app, /if \(result\.changed === true \|\| \(result\.online && result\.changed !== false\)\)\s*\{\s*await refresh\(\);/);
 });
 
 test('se mantienen los respaldos de sincronización actuales', () => {
   assert.match(app, /setInterval\(\(\) => pollLiveState\(\)\.catch\(handleError\),\s*1000\)/);
-  assert.match(app, /setInterval\(\(\) => synchronizeCloud\(\)\.catch\(handleError\),\s*10000\)/);
+  assert.match(app, /if \(!document\.hidden && !realtimeSubscriptionActive\) synchronizeCloud\(\)\.catch\(handleError\);\s*\}, 60000\)/);
 });

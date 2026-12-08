@@ -1,3 +1,4 @@
+import { hasLocalPin, setLocalPin, verifyLocalPin } from './local-pin.js';
 import {historicalCallupSelection, editableCallupForMatch, editableMatchForCallup} from './postmatch-callup.js?v=20261021-save-postmatch-1';
 import {assertFormValid, showFormSaveError} from './form-save-feedback.js?v=20261021-save-postmatch-1';
 import {syncStatus, syncSupportReport} from './sync-status.js';
@@ -20,9 +21,9 @@ import { suspendSessionDetail } from './session-detail-navigation.js';
 import { enhanceColorSettings } from './settings-visual-ui.js?v=claude-proposal-3';
 import { planFromMoments, rotationPlanMoments, proposePrepMoments, renderMinuteTimeline, wireMinuteTimelines } from './minute-timeline.js?v=player-edit-1';
 import { applyComponentColors, observeComponentColors, configurableElements, colorControlDescription, clearColourConflicts } from './theme-component-colors.js?v=20261009-postgame-sync-1';
-import { currentDatabaseName, configureCloudStore, configureDemoDatabase, configureRealDatabase, deleteDemoDatabase, getAll, getOne, put, putBatch, putPlayerProfile, remove, exportDatabase, importDatabase, getImportRecoveryBackup, isDemoDatabase, syncFromCloud, getSyncDiagnostics, getLocalPinSettingsCandidates, recoverLegacyPendingMutations, uploadVideo, removeVideo } from './db.js';
-import { createCampoBaseCloudStore, getRemoteMainSettings, getSupabaseAuthClient } from './supabase-client.js?v=20261021-save-postmatch-1';
-import { beginPinAccess, finishPinAccess, lockPinAccess, getPinAccessRevision, getCurrentSession, getBoundSaasUserId, setBoundSaasUserId, getRememberedSaasAccount, signInWithCampoBasePin } from './auth-manager.js';
+import { currentDatabaseName, configureCloudStore, configureDemoDatabase, configureRealDatabase, deleteDemoDatabase, getAll, getOne, put, putBatch, putPlayerProfile, remove, exportDatabase, importDatabase, getImportRecoveryBackup, isDemoDatabase, syncFromCloud, getSyncDiagnostics, recoverLegacyPendingMutations, uploadVideo, removeVideo } from './db.js';
+import { createCampoBaseCloudStore, getSupabaseAuthClient } from './supabase-client.js?v=20261021-save-postmatch-1';
+import { beginPinAccess, finishPinAccess, lockPinAccess, isPinAccessLocked, getPinAccessRevision, getCurrentSession, getBoundSaasUserId, setBoundSaasUserId, getRememberedSaasAccount, signInWithCampoBasePin } from './auth-manager.js';
 import { calculateMinuteTargets, buildCallupSelection, buildAttendanceRecord, calculateAttendanceStats, applySubstitution, normalizePositions, calculatePlayedSeconds, formatMatchClock, buildPlayerHistory, sortAttendanceRecords, suggestDelegateSubstitution, suggestRepartoSubstitutions, summarizeMinuteTargets, shouldSuggestUrgentSubstitution, accumulateSeasonMinutes, seasonKey, isPreseasonMatch, shouldAutoPause, hashPin, verifyPin, buildPlayerRatings, replacePlayerRatings, sortPlayersByName, sortPlayersBySquadNumber, updateRotationCounters, calledPlayerOptions, adjustLiveScore, addPlayerMatchEvent, removePlayerMatchEvent, buildPlayerSummary, applyPlayerStatAdjustments, setPlayerStatTotals, removeMatchFromPlayerStats, derivePlayerMatchStats, buildPlayerRecord, calculatePlayerCallupMinutes, getPlayerSetPieceRoles, buildSquadLeaderboards } from './domain.js';
 import { CANONICAL_V2_CATEGORIES, CANONICAL_MATERIALS, PLAYER_COUNT_OPTIONS, FORMAT_OPTIONS, FORMATO_JUEGO_OPTIONS, EXERCISE_CATEGORIES, INITIAL_EXERCISES, WARMUP_TEMPLATES, PHASE2_V3_EXERCISES, buildExercise, filterExercises, planPhase2V2Seed, planPhase2V3Seed, renderExerciseDiagram, buildTrainingSession, sortTrainingSessions } from './training-domain.js';
 import { REAL_EXERCISES, SLIDESHARE_EXERCISES, renderRealDiagram } from './real-exercises.js';
@@ -3877,7 +3878,7 @@ async function unlockDelegate() {
 
 function closeDelegateMode() {
   state.delegateMode = false;
-  document.body.classList.remove('delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo');
+  document.body.classList.remove('delegate-mode', 'saas-delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo');
   restoreNormalNavUi();
   showView('partido');
 }
@@ -11282,6 +11283,13 @@ async function savePins(ownerPin, delegatePin) {
   await put('settings', state.settings);
 }
 
+function loadTeamAccess() {
+  const opening = viewContext();
+  void import('./team-access.js?v=20261009-delegate-pin-7').then(({ initTeamAccess }) => {
+    if (sameViewContext(opening, viewContext())) return initTeamAccess(getSupabaseAuthClient());
+  }).catch(error => console.warn('No se pudo cargar el acceso del equipo:', error.message));
+}
+
 function applyRole(role) {
   state.role = role;
   if (typeof window !== 'undefined') {
@@ -11315,7 +11323,7 @@ function applyRole(role) {
   } else {
     state.delegateMode = false;
     window.__campobaseAllowedViews = null;
-    document.body.classList.remove('delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo');
+    document.body.classList.remove('delegate-mode', 'saas-delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo');
     restoreNormalNavUi();
     showView(storedActiveView() || 'plantilla');
   }
@@ -11324,6 +11332,7 @@ function applyRole(role) {
   // y si se renderizó antes de restaurar el rol (state.role = null) no aparecen.
   renderLive();
   renderDelegate();
+  if (role !== 'demo' && navigator.onLine) loadTeamAccess();
 }
 
 async function startDemoSession(session) {
@@ -11356,7 +11365,6 @@ async function endDemoSession(message = '') {
     sessionStorage.removeItem(DEMO_SESSION_KEY);
     sessionStorage.removeItem(SESSION_ROLE_KEY);
   } catch { /* La base temporal ya no está activa. */ }
-  await synchronizeCloud();
   showAuth();
   if (message) $('#auth-error').textContent = message;
 }
@@ -11385,10 +11393,18 @@ async function logoutUser() {
     sessionStorage.removeItem(SESSION_ROLE_KEY);
     sessionStorage.removeItem(DEMO_SESSION_KEY);
   } catch {}
-  document.body.classList.remove('delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo');
+  document.body.classList.remove('delegate-mode', 'saas-delegate-mode', 'delegate-single-view', 'delegate-multi-view', 'delegate-allow-modo-campo');
   restoreNormalNavUi();
-  await showAuth(false, { hydrate: false });
+  showAuth();
+  realtimeSubscriptionActive = false;
+  void realtimeCloudStore?.stopRealtimeChanges().catch(() => {});
   toast('Sesión cerrada.');
+}
+
+function hasAuthorizedOwnerCopy(ownerId) {
+  return Boolean(ownerId && currentDatabaseName() === `campobase_${ownerId}`
+    && state.dataLoaded && viewAccountIsCurrent()
+    && (hasUsableTeamSnapshot(state) || (hasLocalPin(ownerId) && state.settings.teamName)));
 }
 
 async function restoreSessionRole() {
@@ -11408,511 +11424,182 @@ async function restoreSessionRole() {
   }
   if (!['owner', 'delegate'].includes(role)) return false;
 
-  // Si existe una cuenta SaaS vinculada, conserva sessionRole para que la capa
-  // SaaS pueda verificar la sesión remota y reabrir la app sin expulsar al
-  // usuario. No desbloqueamos aquí sin esa verificación.
-  let hasSaasBinding = false;
-  try { hasSaasBinding = Boolean(localStorage.getItem('campobase.saasUserId')); } catch { /* Acceso local puro. */ }
-  if (hasSaasBinding) return false;
-
-  // En acceso local puro, sessionStorage vive solo en esta pestaña y sobrevive
-  // a una recarga. Restaurarlo evita pedir el PIN de nuevo al actualizar.
-  applyRole(role);
-  return true;
-}
-
-async function hydratePinSettingsFromSupabase() {
-  const context=viewContext();
-  if (viewAccountIsCurrent() && state.settings.ownerPinHash && state.settings.delegatePinHash && state.settings.pinSalt) return true;
-  try {
-    const remote = await getRemoteMainSettings();
-    if(!sameViewContext(context,viewContext()))return false;
-    if (!remote?.ownerPinHash || !remote?.delegatePinHash || !remote?.pinSalt) return false;
-    state.settings = {
-      ...(viewAccountIsCurrent() ? state.settings : {}),
-      ...remote,
-      id: 'main',
-    };
+  const userId = getBoundSaasUserId();
+  if (!userId || isPinAccessLocked() || sessionStorage.getItem('campobase.saasActiveBrowserSession') !== userId) return false;
+  if (role === 'owner' && hasAuthorizedOwnerCopy(userId)) {
+    applyRole('owner');
     return true;
-  } catch (error) {
-    if(!sameViewContext(context,viewContext()))return false;
-    // Si hay sesión SaaS pero la configuración no carga, no fabricamos PIN nuevos.
-    state.cloudError = error?.message || 'No se pudo cargar la configuración de acceso.';
-    return false;
   }
+  if (role === 'delegate' && navigator.onLine) {
+    // Re-check current grants before restoring a delegate tab. The PIN dialog
+    // remains available while the connection is being verified.
+    const opening = viewContext();
+    const stillCurrent = () => sameViewContext(opening, viewContext()) && !isPinAccessLocked();
+    void (async () => {
+      const session = await getCurrentSession(getSupabaseAuthClient());
+      if (!stillCurrent() || session?.user?.id !== userId
+        || session.user.app_metadata?.campobase_role !== 'delegate_pin') return;
+      const result = await synchronizeCloud({ authenticated: true });
+      if (!stillCurrent() || !result?.online) return;
+      await refresh(true);
+      if (!stillCurrent()) return;
+      applyRole('delegate');
+      $('#auth-dialog')?.close();
+      void ensureRealtimeSubscription();
+    })().catch(() => {});
+  }
+  return false;
 }
 
-async function showAuth(forceInitial = false, { hydrate = true } = {}) {
-  const accessRevision = getPinAccessRevision();
-  const context=viewContext();
-  // Acceso original: primero el PIN de Migue, delegado o demo.
+function showAuth() {
+  const dialog = $('#auth-dialog');
   $('#saas-auth-shell')?.classList.add('hidden');
-  $('#auth-form')?.classList.remove('hidden');
-  // El cierre explícito debe bloquear la interfaz sin esperar a la red.
-  if (hydrate) await hydratePinSettingsFromSupabase();
-  if(!sameViewContext(context,viewContext()))return;
-  if (!state.settings.ownerPinHash || !state.settings.delegatePinHash) {
-    const candidates = await getLocalPinSettingsCandidates().catch(() => []);
-    if(!sameViewContext(context,viewContext()))return;
-    for (const candidate of candidates) {
-      if (candidate.settings?.ownerPinHash && candidate.settings?.delegatePinHash) {
-        state.settings = { ...(viewAccountIsCurrent() ? state.settings : {}), ...candidate.settings, id: 'main' };
-        break;
-      }
-    }
-  }
-  // A delayed boot prompt cannot relock a PIN selected while hydration ran.
-  if (state.role || accessRevision !== getPinAccessRevision()) return;
-  // Mostrar el diálogo no equivale a cerrar sesión. El sessionRole se conserva
-  // para que la capa SaaS pueda verificar y restaurar una sesión válida tras recarga.
-  document.body.classList.add('auth-locked');
-  document.body.classList.remove('delegate-mode');
-  document.body.classList.remove('demo-mode');
-  $('#settings-nav').hidden = false;
-  $('#demo-team-panel').classList.add('hidden');
-  state.role = null;
-  const hasLocalPins = Boolean(state.settings.ownerPinHash && state.settings.delegatePinHash);
-  const initial = forceInitial && !hasLocalPins;
-  $('#auth-title').textContent = initial ? 'Configurar acceso' : 'Acceso a CampoBase';
-  $('#auth-help').textContent = initial ? 'Configura tus PIN de acceso para proteger la aplicación.' : 'Introduce tu PIN de acceso.';
-  $('#initial-pin-fields').classList.toggle('hidden', !initial);
-  $('#login-pin-field').classList.toggle('hidden', initial);
-  if ($('#auth-reset-btn')) $('#auth-reset-btn').classList.toggle('hidden', initial);
   const form = $('#auth-form');
-  form.elements.newOwnerPin.required = initial;
-  form.elements.newDelegatePin.required = initial;
-  form.elements.pin.required = !initial;
-  // Preserve a PIN being typed while the asynchronous boot prompt finishes.
-  // Explicit logout clears this form before opening the next access.
-  if (initial) form.reset();
-  $('#auth-error').textContent = '';
-  const submitBtn = $('#auth-submit-btn');
-  if (submitBtn) {
-    submitBtn.disabled = false;
-    submitBtn.textContent = 'Entrar';
-  }
-  if (!$('#auth-dialog').open) $('#auth-dialog').showModal();
+  form.classList.remove('hidden');
+  $('#initial-pin-fields').classList.add('hidden');
+  $('#login-pin-field').classList.remove('hidden');
+  $('#auth-reset-btn')?.classList.add('hidden');
+  form.elements.newOwnerPin.required = false;
+  form.elements.newDelegatePin.required = false;
+  form.elements.pin.required = true;
+  $('#auth-title').textContent = 'Acceso a CampoBase';
+  $('#auth-help').textContent = 'Introduce tu PIN de acceso.';
+  document.body.classList.add('auth-locked');
+  if (!dialog.open) dialog.showModal();
 }
 
 function ensureAuthPromptVisible() {
-  if (state.role) return;
-  if (isDemoDatabase()) return;
-  const previousRole = sessionStorage.getItem(SESSION_ROLE_KEY);
-  if (previousRole) {
-    // A returning owner may type the local PIN while remote restoration runs.
-    const owner = getBoundSaasUserId();
-    if (previousRole === 'owner' && owner && currentDatabaseName() === `campobase_${owner}`
-        && viewAccountIsCurrent() && state.dataLoaded && state.settings?.ownerPinHash
-        && state.settings?.delegatePinHash && hasUsableTeamSnapshot(state)) void showAuth(false, { hydrate: false });
-    return;
-  }
-  void showAuth();
-}
-
-async function completePinLogin(role, pin, userId = '', authenticated = false) {
-  const accessRevision = beginPinAccess();
-  let accessUserId = getBoundSaasUserId();
-  const assertAccess = (sessionUserId = accessUserId) => {
-    const bound = getBoundSaasUserId();
-    if (getPinAccessRevision() !== accessRevision || (bound !== accessUserId && bound !== sessionUserId)) {
-      const error = new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-      error.code = 'CAMPOBASE_CONTEXT_CHANGED';
-      throw error;
-    }
-  };
-  const bindSession = session => {
-    assertAccess(session?.user?.id);
-    setBoundSaasUserId(session.user.id);
-    accessUserId = session.user.id;
-  };
-  const effectiveUserId = userId || getBoundSaasUserId() || state.settings?.saasUserId || getRememberedSaasAccount()?.id || '';
-  // A verified owner PIN may open only the already loaded, explicitly bound
-  // account. SDK getSession can wait for a token refresh on a weak connection.
-  // Delegates, legacy data and account switches still take the remote path.
-  const localOwnerId = accessUserId;
-  const localOwnerReady = () => {
-    let lastRole = '';
-    try { lastRole = localStorage.getItem('campobase.lastAuthRole') || ''; } catch { return false; }
-    return role === 'owner' && !authenticated && Boolean(localOwnerId)
-      && effectiveUserId === localOwnerId && getBoundSaasUserId() === localOwnerId
-      && state.dataLoaded === true && currentDatabaseName() === `campobase_${localOwnerId}`
-      && viewAccountIsCurrent() && hasUsableTeamSnapshot(state)
-      && (state.role === null || state.role === 'owner') && state.delegateMode !== true
-      && (!lastRole || lastRole === 'owner')
-      && Boolean(state.settings?.pinSalt && state.settings?.ownerPinHash);
-  };
-  if (localOwnerReady()) {
-    const { pinSalt, ownerPinHash } = state.settings;
-    const [validPin, boundSettings] = await Promise.all([
-      verifyPin(String(pin || '').trim(), pinSalt, ownerPinHash),
-      getOne('settings', 'main'),
-    ]);
-    assertAccess();
-    if (!localOwnerReady() || state.settings.pinSalt !== pinSalt || state.settings.ownerPinHash !== ownerPinHash) {
-      const error = new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-      error.code = 'CAMPOBASE_CONTEXT_CHANGED';
-      throw error;
-    }
-    if (!validPin || boundSettings?.pinSalt !== pinSalt || boundSettings?.ownerPinHash !== ownerPinHash) {
-      throw new Error('No se ha podido validar el PIN para este equipo.');
-    }
-    if (!finishPinAccess(accessRevision)) throw new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-    configureRealDatabase();
-    applyRole('owner');
-    $('#auth-dialog')?.close();
-    renderAll();
-
-    void (async () => {
-      try {
-        const assertLocalOwner = session => {
-          assertAccess();
-          if (getBoundSaasUserId() !== localOwnerId || currentDatabaseName() !== `campobase_${localOwnerId}`
-              || !viewAccountIsCurrent() || (session && (session.user?.id !== localOwnerId
-              || session.user?.app_metadata?.campobase_role === 'delegate_pin'))) {
-            const error = new Error('La cuenta ha cambiado. Se conserva la copia local.');
-            error.code = 'CAMPOBASE_CONTEXT_CHANGED';
-            throw error;
-          }
-        };
-        if (navigator.onLine === false) return;
-        const client = getSupabaseAuthClient();
-        let session = await getCurrentSession(client);
-        assertLocalOwner(session);
-        if (!session) {
-          session = await signInWithCampoBasePin(client, localOwnerId, pin, 'owner');
-          assertLocalOwner(session);
-          if (!session?.user?.id) throw new Error('No se pudo renovar la conexión del equipo.');
-        }
-        try { sessionStorage.setItem('campobase.saasActiveBrowserSession', localOwnerId); } catch {}
-        // The shared sync refreshes changed data and defers rendering while editing.
-        await synchronizeCloud();
-        assertLocalOwner();
-      } catch (error) {
-        console.warn('Acceso PIN con copia local: sincronización secundaria en segundo plano:', error);
-      }
-    })();
-    return;
-  }
-  const currentSession = role === 'owner' && !authenticated
-    ? await getCurrentSession(getSupabaseAuthClient()).catch(() => null) : null;
-  assertAccess();
-
-  const sessionNow = await getCurrentSession(getSupabaseAuthClient()).catch(()=>null);
-  assertAccess();
-  const wasDelegate = sessionNow?.user?.app_metadata?.campobase_role === 'delegate_pin';
-  // A role boundary is an authentication boundary, not an owner JWT with hidden buttons.
-  let replacingDelegateReplica = state.role === 'delegate';
-  try { replacingDelegateReplica ||= localStorage.getItem('campobase.lastAuthRole') === 'delegate'; } catch {}
-  if (role === 'delegate' || wasDelegate || (role === 'owner' && replacingDelegateReplica)) {
-    const session = authenticated ? sessionNow
-      : await signInWithCampoBasePin(getSupabaseAuthClient(),effectiveUserId,pin,role);
-    assertAccess(session?.user?.id);
-    if (!session?.user?.id) throw new Error('No se pudo iniciar la sesión segura.');
-    const isDelegate = session.user.app_metadata?.campobase_role === 'delegate_pin';
-    if ((role === 'delegate') !== isDelegate) throw new Error('La sesión no corresponde a este PIN.');
-    bindSession(session);
-    assertAccess();
-    configureRealDatabase();
-    try { sessionStorage.setItem('campobase.saasActiveBrowserSession',session.user.id); } catch {}
-    await synchronizeCloud();
-    assertAccess();
-    if (navigator.onLine && !state.cloudConnected) await synchronizeCloud();
-    assertAccess();
-    await refresh(true);
-    assertAccess();
-    if (navigator.onLine && !state.cloudConnected) throw new Error(state.cloudError || 'No se pudo sincronizar este acceso. Vuelve a intentar entrar.');
-    if (!finishPinAccess(accessRevision)) throw new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-    applyRole(role);
-    $('#auth-dialog')?.close();
-    renderAll();
-    return;
-  }
-  const hasLocal = hasUsableTeamSnapshot(state);
-  if (hasLocal) {
-    assertAccess();
-    if (!finishPinAccess(accessRevision)) throw new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-    configureRealDatabase();
-    applyRole(role);
-    $('#auth-dialog')?.close();
-    renderAll();
-
-    void (async () => {
-      try {
-        if (role === 'owner' && !authenticated && currentSession?.user?.id !== (effectiveUserId || getBoundSaasUserId())) {
-          const session = await signInWithCampoBasePin(getSupabaseAuthClient(), effectiveUserId, pin, 'owner').catch(() => null);
-          assertAccess(session?.user?.id);
-          if (session?.user?.id) {
-            bindSession(session);
-            try { localStorage.setItem('campobase.saasUserId', String(session.user.id)); } catch {}
-            try { sessionStorage.setItem('campobase.saasActiveBrowserSession', String(session.user.id)); } catch {}
-          }
-        }
-        assertAccess();
-        await synchronizeCloud();
-        assertAccess();
-        await refresh();
-        assertAccess();
-        renderAll();
-      } catch (error) {
-        console.warn('Acceso PIN con copia local: sincronización secundaria en segundo plano:', error);
-      }
-    })();
-    return;
-  }
-
-  if (role === 'owner' && !authenticated && currentSession?.user?.id !== (effectiveUserId || getBoundSaasUserId())) {
-    try {
-      const session = await signInWithCampoBasePin(getSupabaseAuthClient(), effectiveUserId, pin, 'owner');
-      assertAccess(session?.user?.id);
-      if (session?.user?.id) {
-        bindSession(session);
-        try { localStorage.setItem('campobase.saasUserId', String(session.user.id)); } catch {}
-      }
-    } catch (error) {
-      assertAccess();
-      if (navigator.onLine && !state.players.length) throw error;
-      console.warn('Acceso PIN con copia local: no se pudo conectar a la nube.', error);
-    }
-  }
-  assertAccess();
-  configureRealDatabase();
-  const bound = getBoundSaasUserId();
-  if (bound) try { sessionStorage.setItem('campobase.saasActiveBrowserSession', String(bound)); } catch {}
-  await synchronizeCloud();
-  assertAccess();
-  // A startup sync may have begun before authentication; its completed result
-  // is not a hydrated session. Retry once now that the account is bound.
-  if (navigator.onLine && bound && !state.cloudConnected && !hasUsableTeamSnapshot(state)) await synchronizeCloud();
-  assertAccess();
-  await refresh(true);
-  assertAccess();
-  if (navigator.onLine && bound && !state.cloudConnected && !hasUsableTeamSnapshot(state)) {
-    throw new Error(state.cloudError || 'No se han podido cargar los datos del equipo. Vuelve a intentar entrar; no se ha modificado ningún dato.');
-  }
-  if (!finishPinAccess(accessRevision)) throw new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-  applyRole(role);
-  $('#auth-dialog')?.close();
-  renderAll();
+  if (!state.role && !isDemoDatabase()) showAuth();
 }
 
 async function getConfiguredPinRole(pin) {
-  const settings = state.settings || {};
-  if (settings.pinSalt && settings.ownerPinHash && await verifyPin(pin, settings.pinSalt, settings.ownerPinHash)) return 'owner';
-  if ((settings.pinSalt && settings.delegatePinHash && await verifyPin(pin, settings.pinSalt, settings.delegatePinHash))) return 'delegate';
-  if (pin.toLowerCase() === 'demo' || (settings.demoPinHash && await verifyPin(pin, settings.demoPinSalt, settings.demoPinHash))) return 'demo';
+  const ownerId = getBoundSaasUserId();
+  if (pin.toLowerCase() === 'demo') return 'demo';
+  if (!hasAuthorizedOwnerCopy(ownerId)) return '';
+  const main = await getOne('settings', 'main');
+  if (!main || !hasAuthorizedOwnerCopy(ownerId) || getBoundSaasUserId() !== ownerId) return '';
+  if (hasLocalPin(ownerId)) {
+    try {
+      if (await verifyLocalPin(ownerId, pin) && hasAuthorizedOwnerCopy(ownerId)) return 'owner';
+    } catch (error) {
+      if (error.code === 'CAMPOBASE_LOCAL_PIN_LOCKED' && !navigator.onLine) throw error;
+    }
+  } else if (main.pinSalt && main.ownerPinHash
+      && await verifyPin(pin, main.pinSalt, main.ownerPinHash)) {
+    const current = await getOne('settings', 'main');
+    if (hasAuthorizedOwnerCopy(ownerId) && current?.ownerPinHash === main.ownerPinHash
+      && current?.pinSalt === main.pinSalt) return 'owner';
+  }
   return '';
 }
 
-async function loginWithPin(pin) {
-  // Both visible PIN forms use the same validated role and data-loading path.
-  const accessRevision = getPinAccessRevision(), openingUserId = getBoundSaasUserId();
-  const assertAccess = (sessionUserId = openingUserId) => {
-    const bound = getBoundSaasUserId();
-    if (getPinAccessRevision() !== accessRevision || (bound !== openingUserId && bound !== sessionUserId)) {
+async function completePinLogin(requestedRole, pin) {
+  const revision = beginPinAccess();
+  let bound = getBoundSaasUserId();
+  function assertCurrent() {
+    if (getPinAccessRevision() !== revision || getBoundSaasUserId() !== bound) {
       const error = new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
       error.code = 'CAMPOBASE_CONTEXT_CHANGED';
       throw error;
     }
-  };
-  const role = await getConfiguredPinRole(String(pin).trim());
-  assertAccess();
-  if (role === 'demo') {
-    const startingDemo = startDemoSession(createDemoSession(crypto.randomUUID()));
-    const demoRevision = getPinAccessRevision();
-    await startingDemo;
-    if (getPinAccessRevision() !== demoRevision || getBoundSaasUserId() !== openingUserId) throw new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-    $('#auth-dialog')?.close();
-  } else if (role) {
-    await completePinLogin(role, String(pin).trim(), getBoundSaasUserId() || getRememberedSaasAccount()?.id || '');
-  } else {
-    const session = await signInWithCampoBasePin(getSupabaseAuthClient(),getBoundSaasUserId()||getRememberedSaasAccount()?.id||'',String(pin).trim());
-    if (session?.role === 'demo') {
-      await startDemoSession(createDemoSession(crypto.randomUUID()));
-      $('#auth-dialog')?.close();
-      return 'demo';
-    }
-    assertAccess(session?.user?.id);
-    const remoteRole = session.user.app_metadata?.campobase_role === 'delegate_pin' ? 'delegate' : 'owner';
-    await completePinLogin(remoteRole,String(pin).trim(),session.user.id,true);
-    return remoteRole;
   }
+  const client = getSupabaseAuthClient();
+  const localRole = requestedRole === 'delegate' ? '' : await getConfiguredPinRole(pin);
+  assertCurrent();
+  if (localRole === 'demo') {
+    await startDemoSession(createDemoSession(crypto.randomUUID()));
+    $('#auth-dialog')?.close();
+    return 'demo';
+  }
+  if (localRole === 'owner') {
+    // The local copy belongs to an explicitly identified owner and the PIN
+    // has already been checked. Start Firebase after making the UI available.
+    if (!finishPinAccess(revision)) assertCurrent();
+    applyRole('owner');
+    $('#auth-dialog')?.close();
+    renderAll();
+    const reconnect = async () => {
+      if (navigator.onLine === false || revision !== getPinAccessRevision() || state.role !== 'owner') return;
+      const session = await getCurrentSession(client).catch(() => null);
+      assertCurrent();
+      if (session && (session.user.id !== bound || session.user.app_metadata?.campobase_role !== 'owner')) {
+        throw new Error('La conexión activa corresponde a otra cuenta. Se conserva la copia local.');
+      }
+      if (!session) {
+        const authenticated = await signInWithCampoBasePin(client, bound, pin, 'owner');
+        assertCurrent();
+        if (authenticated?.user?.id !== bound) throw new Error('El PIN pertenece a otra cuenta.');
+      }
+      window.removeEventListener('online', onReconnect);
+      await synchronizeCloud();
+      assertCurrent();
+      loadTeamAccess();
+    };
+    const onReconnect = () => void reconnect().catch(error => {
+      if (error.code !== 'CAMPOBASE_CONTEXT_CHANGED') console.warn('Conexión de la copia local pendiente:', error.message);
+    });
+    if (navigator.onLine) onReconnect();
+    else window.addEventListener('online', onReconnect, { once: true });
+    return 'owner';
+  }
+  if (!navigator.onLine) throw new Error('Conéctate para verificar el PIN en este dispositivo.');
+  const session = await signInWithCampoBasePin(client, bound, pin, requestedRole);
+  assertCurrent();
+  if (session?.role === 'demo') {
+    await startDemoSession(createDemoSession(crypto.randomUUID()));
+    $('#auth-dialog')?.close();
+    return 'demo';
+  }
+  const authorization = session?.user?.app_metadata?.campobase_role;
+  const role = authorization === 'delegate_pin' ? 'delegate' : authorization;
+  if (!['owner', 'delegate'].includes(role) || !session.user.id) throw new Error('No se pudo comprobar el acceso de este PIN.');
+  setBoundSaasUserId(session.user.id);
+  bound = session.user.id;
+  configureRealDatabase();
+  realtimeSubscriptionActive = false;
+  await realtimeCloudStore.stopRealtimeChanges();
+  assertCurrent();
+  const result = await synchronizeCloud({ authenticated: true });
+  assertCurrent();
+  if (!result?.online) throw new Error(result?.error || 'No se pudieron cargar los datos del equipo. Vuelve a intentarlo.');
+  await refresh(true);
+  assertCurrent();
+  if (role === 'owner') {
+    await setLocalPin(bound, pin).catch(() => {});
+    assertCurrent();
+  }
+  if (!finishPinAccess(revision)) assertCurrent();
+  applyRole(role);
+  state.cloudConnected = true;
+  $('#auth-dialog')?.close();
+  renderAll();
+  void ensureRealtimeSubscription();
   return role;
+}
+
+function loginWithPin(pin) {
+  const entered = String(pin || '').trim();
+  if (!/^\d{4,8}$/.test(entered) && entered.toLowerCase() !== 'demo') {
+    throw new Error('El PIN debe tener entre 4 y 8 cifras.');
+  }
+  return completePinLogin('auto', entered);
 }
 
 async function submitAuth(event) {
   event.preventDefault();
-  const accessRevision = getPinAccessRevision();
-  let accessUserId = getBoundSaasUserId();
-  const assertAuth = (sessionUserId = accessUserId) => {
-    const bound = getBoundSaasUserId();
-    if (getPinAccessRevision() !== accessRevision || (bound !== accessUserId && bound !== sessionUserId)) {
-      const error = new Error('El acceso ha cambiado. Introduce de nuevo tu PIN.');
-      error.code = 'CAMPOBASE_CONTEXT_CHANGED';
-      throw error;
-    }
-  };
-  const form = event.currentTarget;
-  const submitBtn = $('#auth-submit-btn');
-  const originalBtnText = submitBtn?.textContent || 'Entrar';
-  if (submitBtn) {
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Entrando…';
-  }
-  const createModeVisible = !$('#initial-pin-fields')?.classList.contains('hidden');
+  const button = $('#auth-submit-btn');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = 'Entrando…';
+  $('#auth-error').textContent = '';
   try {
-    // Si la pantalla ya está en modo "Introduce tu PIN", nunca puede saltar a
-    // "crear PIN" durante el submit por una carrera de sincronización.
-    if (createModeVisible) {
-      const hydrated = await hydratePinSettingsFromSupabase();
-      assertAuth();
-      if (hydrated) {
-        await showAuth();
-        assertAuth();
-        throw new TypeError('La cuenta ya tiene PIN configurados. Introduce tu PIN de CampoBase.');
-      }
-      const enteredOwnerPin = String(form.elements.newOwnerPin?.value || '').trim();
-      if (/^\d{4,8}$/.test(enteredOwnerPin)) {
-        try {
-          const client = getSupabaseAuthClient();
-          const session = await signInWithCampoBasePin(client, '', enteredOwnerPin);
-          assertAuth(session?.user?.id);
-          if (session?.user?.id) {
-            setBoundSaasUserId(session.user.id);
-            accessUserId = session.user.id;
-            assertAuth();
-            configureRealDatabase();
-            try { sessionStorage.setItem('campobase.saasActiveBrowserSession', String(session.user.id)); } catch {}
-            await hydratePinSettingsFromSupabase();
-            assertAuth();
-            await completePinLogin('owner', enteredOwnerPin, session.user.id, true);
-            toast('Sincronizado con CampoBase en la nube.');
-            return;
-          }
-        } catch (error) {
-          if (error?.code === 'CAMPOBASE_CONTEXT_CHANGED') throw error;
-          assertAuth();
-        }
-      }
-      assertAuth();
-      await savePins(form.elements.newOwnerPin.value, form.elements.newDelegatePin.value);
-      assertAuth();
-      applyRole('owner');
-    } else {
-      if (!state.settings.ownerPinHash) await hydratePinSettingsFromSupabase();
-      assertAuth();
-      const pin = String(form.elements.pin.value || '').trim();
-      if (!/^\d{4,8}$/.test(pin) && pin.toLowerCase() !== 'demo') {
-        throw new TypeError('El PIN debe tener entre 4 y 8 cifras.');
-      }
-
-      if (pin.toLowerCase() === 'demo') {
-        $('#auth-dialog')?.close();
-        await startDemoSession(createDemoSession(crypto.randomUUID()));
-        return;
-      } else if (state.settings.pinSalt && state.settings.ownerPinHash
-          && await verifyPin(pin, state.settings.pinSalt, state.settings.ownerPinHash)) {
-        assertAuth();
-        await completePinLogin('owner', pin, getBoundSaasUserId() || getRememberedSaasAccount()?.id || '');
-        return;
-      } else if ((state.settings.pinSalt && state.settings.delegatePinHash
-          && await verifyPin(pin, state.settings.pinSalt, state.settings.delegatePinHash))) {
-        assertAuth();
-        await completePinLogin('delegate', pin);
-        return;
-      } else if (state.settings.demoPinHash && await verifyPin(pin, state.settings.demoPinSalt, state.settings.demoPinHash)) {
-        assertAuth();
-        $('#auth-dialog')?.close();
-        await startDemoSession(createDemoSession(crypto.randomUUID()));
-        return;
-      } else {
-        assertAuth();
-        // Último recurso: comprobar copias locales del mismo navegador sin
-        // modificar Supabase. Nunca crear PIN nuevos desde una pantalla de login.
-        const candidates = await getLocalPinSettingsCandidates();
-        assertAuth();
-        let recoveredRole = '';
-        let recoveredSettings = null;
-        for (const candidate of candidates) {
-          const local = candidate.settings;
-          if (await verifyPin(pin, local.pinSalt, local.ownerPinHash)) {
-            assertAuth();
-            recoveredRole = 'owner';
-            recoveredSettings = local;
-            if (candidate.userId) setBoundSaasUserId(candidate.userId);
-            await completePinLogin('owner', pin, candidate.userId || '');
-            return;
-          }
-          assertAuth();
-          if ((local.delegatePinHash && await verifyPin(pin, local.pinSalt, local.delegatePinHash))) {
-            assertAuth();
-            recoveredRole = 'delegate';
-            recoveredSettings = local;
-            if (candidate.userId) setBoundSaasUserId(candidate.userId);
-            await completePinLogin('delegate', pin, candidate.userId || '');
-            return;
-          }
-          assertAuth();
-        }
-        if (!recoveredRole) {
-          const userId = getBoundSaasUserId() || getRememberedSaasAccount()?.id || '';
-          let supabaseError = null;
-          try {
-            const client = getSupabaseAuthClient();
-            const session = await signInWithCampoBasePin(client, userId || '', pin);
-            assertAuth(session?.user?.id);
-            if (session?.user?.id) {
-              setBoundSaasUserId(session.user.id);
-              accessUserId = session.user.id;
-              assertAuth();
-              configureRealDatabase();
-              try { sessionStorage.setItem('campobase.saasActiveBrowserSession', String(session.user.id)); } catch {}
-              await hydratePinSettingsFromSupabase();
-              assertAuth();
-              await completePinLogin(session.user.app_metadata?.campobase_role === 'delegate_pin' ? 'delegate' : 'owner', pin, session.user.id, true);
-              toast('Sincronizado con CampoBase en la nube.');
-              return;
-            }
-          } catch (err) {
-            if (err?.code === 'CAMPOBASE_CONTEXT_CHANGED') throw err;
-            assertAuth();
-            supabaseError = err;
-            console.warn('Fallo al validar PIN en Supabase:', err);
-          }
-          if (supabaseError?.message && !supabaseError.message.includes('PIN incorrecto')) {
-            throw supabaseError;
-          }
-          throw new TypeError('PIN incorrecto. Comprueba que estás usando el PIN de CampoBase de esta cuenta.');
-        }
-        state.settings = {
-          ...state.settings,
-          pinSalt: recoveredSettings.pinSalt,
-          ownerPinHash: recoveredSettings.ownerPinHash,
-          delegatePinHash: recoveredSettings.delegatePinHash,
-        };
-        applyRole(recoveredRole);
-        toast('PIN reconocido. Revisa Ajustes → Sincronización.');
-      }
-    }
-    if (!isDemoDatabase()) {
-      await synchronizeCloud();
-      assertAuth();
-      await refresh();
-      assertAuth();
-    }
-    $('#auth-dialog').close();
-    renderAll();
+    await loginWithPin(event.currentTarget.elements.pin.value);
+    event.target.reset();
   } catch (error) {
-    if (error?.code === 'CAMPOBASE_CONTEXT_CHANGED') return;
-    if (submitBtn) {
-      submitBtn.disabled = false;
-      submitBtn.textContent = originalBtnText;
-    }
-    $('#auth-error').textContent = error.message;
+    if (error.code !== 'CAMPOBASE_CONTEXT_CHANGED') $('#auth-error').textContent = error.message;
   } finally {
-    if (!$('#auth-dialog')?.open && submitBtn) {
-      submitBtn.disabled = false;
-      submitBtn.textContent = originalBtnText;
-    }
+    button.disabled = false;
+    button.textContent = 'Entrar';
   }
 }
 
@@ -14522,8 +14209,8 @@ function scheduleRealtimeCloudSync() {
 async function ensureRealtimeSubscription() {
   if (
     isDemoDatabase()
+    || !state.role
     || !navigator.onLine
-    || realtimeSubscriptionActive
     || realtimeSubscriptionStarting
     || typeof realtimeCloudStore?.subscribeToChanges !== 'function'
   ) return;
@@ -14553,18 +14240,23 @@ async function ensureRealtimeSubscription() {
 
 let cloudSynchronizationPromise = null;
 let cloudSynchronizationContext = null;
-async function synchronizeCloud() {
+async function synchronizeCloud({ authenticated = false, force = false } = {}) {
+  if (!authenticated && !state.role) return { online: false, authRequired: true };
   const context = viewContext();
-  if (cloudSynchronizationPromise && sameViewContext(cloudSynchronizationContext, context)) return cloudSynchronizationPromise;
+  if (cloudSynchronizationPromise && sameViewContext(cloudSynchronizationContext, context)) {
+    if (!force) return cloudSynchronizationPromise;
+    await cloudSynchronizationPromise;
+    if (!sameViewContext(context, viewContext())) return { online: false, contextChanged: true };
+  }
   cloudSynchronizationContext = context;
-  const promise = runCloudSynchronization(context).finally(() => {
+  const promise = runCloudSynchronization(context, force).finally(() => {
     if (cloudSynchronizationPromise === promise) cloudSynchronizationPromise = null;
   });
   cloudSynchronizationPromise = promise;
   return promise;
 }
 
-async function runCloudSynchronization(context = viewContext()) {
+async function runCloudSynchronization(context = viewContext(), force = false) {
   const stillCurrent = () => sameViewContext(context, viewContext());
   if (!stillCurrent()) return {online:false,contextChanged:true};
   const feedback = {context,result:sameViewContext(syncFeedback?.context,context) ? syncFeedback.result : null};
@@ -14585,15 +14277,15 @@ async function runCloudSynchronization(context = viewContext()) {
   }
   let result;
   try {
-    result = await syncFromCloud();
+    result = await syncFromCloud({ force });
     if (!stillCurrent()) return { online: false, contextChanged: true };
     state.cloudConnected = result.online;
     state.cloudError = result?.authRequired
       ? 'Reconecta tu cuenta para sincronizar. Los datos de este dispositivo se conservan.'
       : result?.cloudRestricted
-        ? 'Supabase está temporalmente restringido por cuota. CampoBase mantiene los datos locales de este dispositivo.'
+        ? 'La conexión con Firebase está temporalmente limitada. Se conservan tus datos locales.'
         : result?.online === false ? (result.error || 'Sincronización pendiente. Los datos de este dispositivo se conservan.') : result.pending > 0 ? (result.uploadError || 'Hay cambios guardados en este dispositivo pendientes de subir.') : '';
-    if (result.online) void ensureRealtimeSubscription();
+    if (result.online && state.role) void ensureRealtimeSubscription();
     if (result.changed === true || (result.online && result.changed !== false)) {
       await refresh();
     }
@@ -14671,6 +14363,11 @@ async function init() {
   }
   wireEvents(); networkStatus();
   observeComponentColors();
+  const pinForm = $('#pin-settings-form');
+  if (pinForm) {
+    for (const control of pinForm.elements) control.disabled = true;
+    pinForm.insertAdjacentHTML('beforebegin', '<p>La gestión de PIN está temporalmente desactivada durante la migración.</p>');
+  }
   realtimeCloudStore = createCampoBaseCloudStore();
   configureCloudStore(realtimeCloudStore);
   window.addEventListener('online', () => synchronizeCloud().catch(handleError));
@@ -14707,7 +14404,7 @@ async function init() {
       if (!wasControlled) sessionStorage.removeItem(reloadKey);
     } else if (!window.__CAMPOBASE_SW_UPDATE_SCHEDULED) {
       // Fallback for shells without the deferred updater in index.html.
-      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-5').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=20261208-firebase-6').then((reg) => {
         reg.update().catch(() => {});
       }).catch(handleError);
     }
@@ -14762,7 +14459,9 @@ async function init() {
   // Sincronización en segundo plano sin bloquear el arranque ni la interacción inmediata
   synchronizeCloud().catch(handleError);
   setInterval(() => pollLiveState().catch(handleError), 1000);
-  setInterval(() => synchronizeCloud().catch(handleError), 10000);
+  setInterval(() => {
+    if (!document.hidden && !realtimeSubscriptionActive) synchronizeCloud().catch(handleError);
+  }, 60000);
   installForegroundSync(scheduleRealtimeCloudSync);
 }
 

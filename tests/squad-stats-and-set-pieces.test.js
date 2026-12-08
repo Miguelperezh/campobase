@@ -129,15 +129,13 @@ test('plantilla-stats-sync formatea los minutos con X de Y min (Z%) y partidos c
   assert.match(js, /assists:\s*'asist\.'/);
 });
 
-test('Modo Campo directo usa sesión persistente para evitar rechazos RLS 401', async () => {
+test('Modo Campo comprueba la misma pestaña y sesión de Firebase antes de leer', async () => {
   const directo = await read('js/modo-campo-directo.js');
-  const actions = await read('js/modo-campo-actions.js');
-  const exercises = await read('js/modo-campo-identity-exercises.js');
-
-  assert.match(directo, /persistSession:\s*true/);
-  assert.match(actions, /createCampoBaseCloudStore\(\{initializeUi:false\}\)/);
-  assert.match(exercises, /persistSession:\s*true/);
-  assert.match(directo, /autoRefreshToken:\s*true/);
+  const auth = await read('js/firebase-browser.js');
+  assert.match(directo, /pinRevision === getPinAccessRevision\(\)/);
+  assert.match(directo, /sameViewAccount\(context, browserCacheContext\(\)\)/);
+  assert.match(directo, /await adapter.prepare\(undefined, \{ expectedContext \}\)/);
+  assert.match(auth, /authModule.browserSessionPersistence/);
 });
 
 test('diagnóstico seguro ?videoDebug=1 y botón en Ajustes están disponibles', async () => {

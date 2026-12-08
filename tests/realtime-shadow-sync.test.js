@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-const supabaseClient = await readFile(new URL('../js/supabase-client.js', import.meta.url), 'utf8');
+const firebase = await readFile(new URL('../js/firebase-cloud-store.js', import.meta.url), 'utf8');
 
 test('Realtime se añade como segunda vía sin retirar los respaldos actuales', () => {
-  assert.match(supabaseClient, /CAMPOBASE_REALTIME_TABLES\s*=\s*Object\.freeze\(Object\.values\(CLOUD_TABLES\)\)/);
-  assert.match(supabaseClient, /'postgres_changes'/);
-  assert.match(supabaseClient, /event:\s*'\*',\s*schema:\s*'public',\s*table/);
+  assert.match(firebase, /for \(const store of STORES\)/);
+  assert.match(firebase, /sdk\.onSnapshot\(target/);
+  assert.match(firebase, /listen\(store, storeCollection\(access\.teamId, store\)\)/);
   assert.match(app, /ensureRealtimeSubscription/);
-  assert.match(app, /setInterval\(\(\) => synchronizeCloud\(\)\.catch\(handleError\),\s*10000\)/);
+  assert.match(app, /if \(!document\.hidden && !realtimeSubscriptionActive\) synchronizeCloud\(\)\.catch\(handleError\);\s*\}, 60000\)/);
   assert.match(app, /setInterval\(\(\) => pollLiveState\(\)\.catch\(handleError\),\s*1000\)/);
 });
 

@@ -1,86 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { signInWithCampoBasePin, loginWithEmailOrUsername } from '../js/auth-manager.js';
+import { makeAppPinFixture, makeFirebasePinFixture, sessionFor } from './helpers/firebase-pin-fixture.js';
 
-const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
-const authManager = await readFile(new URL('../js/auth-manager.js', import.meta.url), 'utf8');
-
-test('signInWithCampoBasePin permite autenticar con PIN sin requerir userId previo', async () => {
-  const fakeSession = {
-    user: { id: '11111111-2222-3333-4444-555555555555', email: 'migue@test.com' },
-  };
-
-  let invokedPayload = null;
-  const mockClient = {
-    auth: {
-      getSession: async () => ({ data: { session: null }, error: null }),
-      verifyOtp: async ({ token_hash, type }) => {
-        assert.equal(token_hash, 'hash_abc');
-        assert.equal(type, 'email');
-        return { data: { session: fakeSession }, error: null };
-      },
-      signOut: async () => ({ error: null }),
-    },
-    functions: {
-      invoke: async (fnName, { body }) => {
-        assert.equal(fnName, 'pin-login');
-        invokedPayload = body;
-        return { data: { token_hash: 'hash_abc', type: 'email', user_id: fakeSession.user.id, owner_user_id: fakeSession.user.id }, error: null };
-      },
-    },
-  };
-
-  const session = await signInWithCampoBasePin(mockClient, '', '1234');
-  assert.equal(session.user.id, fakeSession.user.id);
-  assert.deepEqual(invokedPayload, { pin: '1234', role: 'auto' });
+test('un navegador limpio autentica con el PIN solo y recupera su propia base', async () => {
+  const h = await makeAppPinFixture();
+  await h.context.loginWithPin('3472');
+  assert.equal(h.access.database, 'campobase_titular');
+  assert.deepEqual(h.events, ['vincular', 'descarga', 'cargar', 'owner', 'cerrar', 'render']);
 });
 
-test('loginWithEmailOrUsername intenta login con PIN en Supabase si la contraseña falla', async () => {
-  const fakeSession = {
-    user: { id: '99999999-8888-7777-6666-555555555555', email: 'migue@test.com' },
-  };
-
-  const mockClient = {
-    auth: {
-      getSession: async () => ({ data: { session: null }, error: null }),
-      signInWithPassword: async () => ({
-        data: null,
-        error: new Error('Invalid login credentials'),
-      }),
-      verifyOtp: async () => ({ data: { session: fakeSession }, error: null }),
-      signOut: async () => ({ error: null }),
-    },
-    functions: {
-      invoke: async () => ({
-        data: { token_hash: 'tok_123', type: 'email', user_id: fakeSession.user.id, owner_user_id: fakeSession.user.id },
-        error: null,
-      }),
-    },
-  };
-
-  const res = await loginWithEmailOrUsername(mockClient, 'migue@test.com', '1234');
-  assert.equal(res.session.user.id, fakeSession.user.id);
+test('el PIN delegado sustituye la sesión titular por una identidad propia del mismo equipo', async () => {
+  const env = makeFirebasePinFixture();
+  const owner = await env.c.signInWithCampoBasePin({}, '', '3472');
+  const delegate = await env.c.signInWithCampoBasePin({}, '', '4920');
+  assert.equal(owner.user.id, 'owner');
+  assert.equal(delegate.user.id, 'pin-delegate');
+  assert.equal(delegate.user.app_metadata.campobase_owner_id, owner.user.id);
+  assert.equal((await env.c.getCurrentSession()).user.app_metadata.campobase_role, 'delegate_pin');
 });
 
-test('submitAuth en app.js llama a signInWithCampoBasePin y sincroniza con la nube cuando no hay PIN local', () => {
-  assert.match(app, /signInWithCampoBasePin\(client,\s*userId\s*\|\|\s*'',\s*pin\)/);
-  assert.match(app, /configureRealDatabase\(\)/);
-  assert.match(app, /setBoundSaasUserId\(session\.user\.id\)/);
-  assert.match(app, /await synchronizeCloud\(\)/);
+test('el resultado de Firebase para el PIN delegado no puede tener rol de titular', async () => {
+  const env = makeFirebasePinFixture();
+  env.paths.get('teams/team').memberRoles['pin-delegate'] = 'owner';
+  await assert.rejects(env.c.signInWithCampoBasePin({}, '', '4920', 'delegate'), /acceso al equipo no está habilitado/);
+  assert.equal(env.actor.currentUser, null);
 });
 
-test('PIN delegado sustituye la sesión owner por una identidad propia del mismo equipo',async()=>{
- const owner='11111111-2222-3333-4444-555555555555',delegate='99999999-8888-7777-6666-555555555555';
- let invoked=0;
- const delegatedSession={user:{id:delegate,app_metadata:{campobase_role:'delegate_pin',campobase_owner_id:owner}}};
- const client={auth:{getSession:async()=>({data:{session:{user:{id:owner}}}}),verifyOtp:async()=>({data:{session:delegatedSession}}),signOut:async()=>{}},functions:{invoke:async(name,{body})=>{invoked++;assert.equal(body.role,'delegate');assert.equal(body.user_id,owner);return {data:{token_hash:'opaque',type:'email',user_id:delegate,owner_user_id:owner}}}}};
- assert.equal((await signInWithCampoBasePin(client,owner,'0000','delegate')).user.id,delegate);
- assert.equal(invoked,1);
+test('la demo no conserva una autenticación técnica ni cambia el equipo vinculado', async () => {
+  const env = makeFirebasePinFixture();
+  env.c.setBoundSaasUserId('owner');
+  const demo = await env.c.signInWithCampoBasePin({}, '', '7801', 'demo');
+  assert.equal(demo.role, 'demo');
+  assert.equal(env.actor.currentUser, null);
+  assert.equal(env.c.getBoundSaasUserId(), 'owner');
 });
-test('un endpoint que devuelve sesión de titular al pedir delegado se rechaza',async()=>{
- const owner='11111111-2222-3333-4444-555555555555';let disconnected=false;
- const client={auth:{getSession:async()=>({data:{session:null}}),verifyOtp:async()=>({data:{session:{user:{id:owner}}}}),signOut:async({scope})=>{disconnected=scope==='local'}},functions:{invoke:async()=>({data:{token_hash:'opaque',user_id:owner,owner_user_id:owner}})}};
- await assert.rejects(signInWithCampoBasePin(client,owner,'0000','delegate'),/no corresponde/);
- assert.equal(disconnected,true);
+
+test('si la descarga del delegado falla, el acceso queda bloqueado y no muestra el perfil de titular', async () => {
+  const h = await makeAppPinFixture({ knownOwner: true });
+  h.context.signInWithCampoBasePin = async () => sessionFor('delegate');
+  h.context.synchronizeCloud = async () => ({ online: false, error: 'Sin conexión con el equipo' });
+  await assert.rejects(h.context.loginWithPin('4920'), /Sin conexión con el equipo/);
+  assert.equal(h.access.database, 'campobase_delegado');
+  assert.equal(h.state.role, null);
+  assert.equal(h.dialog.open, true);
+  assert.deepEqual(h.events, ['vincular']);
 });

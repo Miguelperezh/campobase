@@ -14,12 +14,15 @@ import {
   updateFirebasePassword,
   waitForFirebaseUser,
 } from './firebase-browser.js';
+import { firebaseTeamPrincipal } from './firebase-model.js';
 import { CAMPOBASE_FEATURES, FIREBASE_CONFIG, PIN_IDENTITIES, workerRequiredError } from './firebase-config.js';
 
 export { CAMPOBASE_FEATURES, FIREBASE_CONFIG, PIN_IDENTITIES, workerRequiredError };
 
 let cloudStorePromise = null;
 let contextCache = null;
+let contextRequest = null;
+let pinRequest = Promise.resolve();
 
 export async function firebase() {
   return loadFirebase(FIREBASE_CONFIG);
@@ -58,7 +61,7 @@ export async function signOut() {
 
 async function docData(path) {
   const { db, firestoreModule } = await firebase();
-  const snap = await firestoreModule.getDoc(firestoreModule.doc(db, ...path));
+  const snap = await firestoreModule.getDocFromServer(firestoreModule.doc(db, ...path));
   return snap.exists() ? snap.data() : null;
 }
 async function setDocData(path, data, merge = true) {
@@ -71,28 +74,33 @@ async function setDocData(path, data, merge = true) {
 export async function fetchTeamContext({ force = false } = {}) {
   const user = await waitForUser();
   if (!user) return null;
-  if (!force && contextCache?.authUid === user.uid) return contextCache;
-  const profile = await docData(['users', user.uid]);
-  const teamId = profile?.teamId || null;
-  let team = null;
-  if (teamId) team = await docData(['teams', teamId]);
-  const role = team?.memberRoles?.[user.uid] || profile?.role || null;
-  contextCache = {
-    userId: profile?.pinOwnerUid || user.uid,
-    authUid: user.uid,
-    pinRole: profile?.pinRole || null,
-    email: user.email || profile?.email || '',
-    teamId,
-    ownerUserId: team?.ownerUid || null,
-    role,
-    delegate: role === 'delegate',
-    permissions: Array.isArray(team?.delegatePermissions) ? [...team.delegatePermissions] : [],
-    accessState: team?.accessState || 'pending',
-    accessUntilMs: team?.accessUntilMs ?? null,
-    profile: profile || null,
-    team: team || null,
-  };
-  return contextCache;
+  if (!force && contextCache?.actor === user && Date.now() - contextCache.checkedAt < 2000) return contextCache.value;
+  if (contextRequest?.actor === user) return contextRequest.promise;
+  const promise = (async () => {
+    const profile = await docData(['users', user.uid]);
+    const teamId = profile?.teamId;
+    if (!teamId) return null;
+    const team = await docData(['teams', teamId]);
+    if (await currentFirebaseUser() !== user) throw new Error('La cuenta ha cambiado. Introduce de nuevo tu PIN.');
+    const principal = firebaseTeamPrincipal(user, profile, teamId, team);
+    if (!principal) return null;
+    const value = {
+      ...principal,
+      email: user.email || profile.email || '',
+      delegate: principal.role === 'delegate',
+      permissions: Array.isArray(team.delegatePermissions) ? [...team.delegatePermissions] : [],
+      accessState: team.accessState || 'pending',
+      accessUntilMs: team.accessUntilMs ?? null,
+      profile,
+      team,
+    };
+    contextCache = { actor: user, value, checkedAt: Date.now() };
+    return value;
+  })().finally(() => {
+    if (contextRequest?.promise === promise) contextRequest = null;
+  });
+  contextRequest = { actor: user, promise };
+  return promise;
 }
 
 export async function fetchProfile(userId = '') {
@@ -131,14 +139,18 @@ export async function fetchDelegateAccount() {
 
 // Owner can update delegate permissions directly: rules allow the owner to
 // update the team document but never accessState/ownerUid.
-export async function saveDelegatePermissions(permissions = []) {
+export async function saveDelegatePermissions(permissions = [], { expectedUserId, assertCurrent } = {}) {
   const context = await fetchTeamContext({ force: true });
-  if (!context?.teamId || context.role !== 'owner') {
+  if (!context?.teamId || context.role !== 'owner' || (expectedUserId && expectedUserId !== context.userId)) {
     throw new Error('Solo el propietario puede cambiar los permisos del delegado.');
   }
   const clean = [...new Set((Array.isArray(permissions) ? permissions : [])
     .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim()))];
-  await setDocData(['teams', context.teamId], { delegatePermissions: clean });
+  const { db, firestoreModule, auth } = await firebase();
+  assertCurrent?.();
+  if (auth.currentUser?.uid !== context.authUid) throw new Error('La cuenta ha cambiado.');
+  await firestoreModule.updateDoc(firestoreModule.doc(db, 'teams', context.teamId), { delegatePermissions: clean });
+  assertCurrent?.();
   contextCache = null;
   return { permissions: clean };
 }
@@ -221,39 +233,51 @@ async function derivePinPassword(pin, salt) {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function signInWithPinIdentity(pin, requestedRole = 'auto') {
-  const cleanPin = String(pin || '').trim();
+export function signInWithPinIdentity(pin, requestedRole = 'auto', assertCurrent = () => {}) {
+  const attempt = pinRequest.then(() => verifyPinIdentity(pin, requestedRole, assertCurrent));
+  pinRequest = attempt.catch(() => {});
+  return attempt;
+}
+
+async function verifyPinIdentity(pin, requestedRole, assertCurrent) {
   const candidates = [
     { role: 'owner', email: PIN_IDENTITIES.ownerEmail, salt: PIN_IDENTITIES.pinSalt },
     { role: 'delegate', email: PIN_IDENTITIES.delegateEmail, salt: PIN_IDENTITIES.pinSalt },
     { role: 'demo', email: PIN_IDENTITIES.demoEmail, salt: PIN_IDENTITIES.demoPinSalt },
-  ].filter(c => requestedRole === 'auto' || c.role === requestedRole);
-  let lastError = null;
+  ].filter(candidate => requestedRole === 'auto' || candidate.role === requestedRole);
   for (const candidate of candidates) {
+    assertCurrent();
+    const password = await derivePinPassword(pin, candidate.salt);
+    assertCurrent();
+    let credential;
     try {
-      const password = await derivePinPassword(cleanPin, candidate.salt);
-      const credential = await signInWithEmail(FIREBASE_CONFIG, candidate.email, password);
-      contextCache = null;
-      if (candidate.role === 'demo') {
-        await signOut();
-        return { role: 'demo' };
-      }
-      const context = await fetchTeamContext({ force: true });
-      if (!context?.teamId || context.accessState === 'pending') {
-        await signOut();
-        throw new Error('PIN incorrecto.');
-      }
-      return {
-        role: candidate.role,
-        user: credential.user,
-        teamId: context.teamId,
-        ownerUserId: context.ownerUserId,
-      };
+      credential = await signInWithEmail(FIREBASE_CONFIG, candidate.email, password);
     } catch (error) {
       if (/too-many-requests/.test(error?.code || '')) {
         throw new Error('Demasiados intentos. Espera unos minutos y vuelve a intentarlo.');
       }
-      lastError = error;
+      if (/invalid-credential|wrong-password|user-not-found/.test(error?.code || '')) continue;
+      throw new Error('No se pudo comprobar el PIN en Firebase. Revisa la conexión y vuelve a intentarlo.');
+    }
+    contextCache = null;
+    try {
+      assertCurrent();
+      if (candidate.role === 'demo') {
+        await signOut();
+        assertCurrent();
+        return { role: 'demo' };
+      }
+      const context = await fetchTeamContext({ force: true });
+      assertCurrent();
+      if (context?.role !== candidate.role || context.authUid !== credential.user.uid
+        || !['active', 'trial', 'gift_free'].includes(context.accessState)
+        || (context.accessUntilMs !== null && Number(context.accessUntilMs) <= Date.now())) {
+        throw new Error('El PIN se verificó, pero el acceso al equipo no está habilitado.');
+      }
+      return { ...context, user: credential.user };
+    } catch (error) {
+      if (await currentFirebaseUser() === credential.user) await signOut().catch(() => {});
+      throw error;
     }
   }
   throw new Error('PIN incorrecto. Comprueba que estás usando el PIN de CampoBase de esta cuenta.');
