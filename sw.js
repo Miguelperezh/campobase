@@ -1,5 +1,5 @@
-const BUILD = '20261121-player-delete-1';
-const CACHE = '20261121-player-delete-1-20261118-mobile-start-1-20261117-calendar-rests-1-20261024-pilot-flows-1-20261023-whatsapp-call-time-1-20261022-pilot-safety-1-20261021-save-postmatch-1-20261021-postmatch-callups-2-20261021-postmatch-callups-1-20261020-sessions-1-20261008-whatsapp-context-1-20261008-fix-pin-login-exercise-covers-speed-1-20261008-fix-convocatorias-calero-sync-2-callups-played-sync-1-20261007-fluid-refresh-1-20261006-telefonos-padres-1-campobase-v2.44.0-player-sync-attendance-2453-responsive-2455-today-2457-sessiontop-2458-sessionplanner-2461-exerciseboard-2475-themev12-v2-248-fullscreen-dates-playfix-duration-2503-whatsapp-web-f7-50-v2528-exercise-content-audit-mirror-materials-orientation-session-audit-copy-hotfix-badge-cleanup-pwa-install-v2-250917-promo-roster-1-saas-auth-v3-attendance-manual-v4-exercises-hotfix-v2-auth-recovery-v1-player-profile-guard-v1-exercise-media-filter-v2-derived-stats-link-v1-manual-player-profile-v1-exercise-cover-humanvideo-hotfix-20260918-force2508-final-preview-own-sessions-emergency-auth-restore-v4-prod-access-recovery-v1-session-rebind-v1-pin-session-preserve-v1-session-data-view-v1-mobile-sync-pin-v1-cloud-restore-v4-20260927-v66-real-calendar-dates-20261001-v69-ajustes-temas-20261002-v70-ajustes-pizarra-sidebar-20261002-v71-ajustes-preview-rico-bg-tacticas-fix-20261002-v72-ajustes-live-preview-completo-20261002-v73-preview-top-hoy-quick-buttons-fix-20261002-v74-mobile-settings-grid-responsive-fix-20261002-v75-remove-dummy-tactics-presets-20261002-v76-mobile-print-pdf-specialists-theme-fix-20261003-v77-match-plan-2pages-70min-callups-theme-fab-fix-20261008-v80-lotes-151-1050-1285-ejercicios-audio-player';
+const BUILD = '20261208-firebase-1';
+const CACHE = '20261208-firebase-1-20261121-player-delete-1-20261118-mobile-start-1-20261117-calendar-rests-1-20261024-pilot-flows-1-20261023-whatsapp-call-time-1-20261022-pilot-safety-1-20261021-save-postmatch-1-20261021-postmatch-callups-2-20261021-postmatch-callups-1-20261020-sessions-1-20261008-whatsapp-context-1-20261008-fix-pin-login-exercise-covers-speed-1-20261008-fix-convocatorias-calero-sync-2-callups-played-sync-1-20261007-fluid-refresh-1-20261006-telefonos-padres-1-campobase-v2.44.0-player-sync-attendance-2453-responsive-2455-today-2457-sessiontop-2458-sessionplanner-2461-exerciseboard-2475-themev12-v2-248-fullscreen-dates-playfix-duration-2503-whatsapp-web-f7-50-v2528-exercise-content-audit-mirror-materials-orientation-session-audit-copy-hotfix-badge-cleanup-pwa-install-v2-250917-promo-roster-1-saas-auth-v3-attendance-manual-v4-exercises-hotfix-v2-auth-recovery-v1-player-profile-guard-v1-exercise-media-filter-v2-derived-stats-link-v1-manual-player-profile-v1-exercise-cover-humanvideo-hotfix-20260918-force2508-final-preview-own-sessions-emergency-auth-restore-v4-prod-access-recovery-v1-session-rebind-v1-pin-session-preserve-v1-session-data-view-v1-mobile-sync-pin-v1-cloud-restore-v4-20260927-v66-real-calendar-dates-20261001-v69-ajustes-temas-20261002-v70-ajustes-pizarra-sidebar-20261002-v71-ajustes-preview-rico-bg-tacticas-fix-20261002-v72-ajustes-live-preview-completo-20261002-v73-preview-top-hoy-quick-buttons-fix-20261002-v74-mobile-settings-grid-responsive-fix-20261002-v75-remove-dummy-tactics-presets-20261002-v76-mobile-print-pdf-specialists-theme-fix-20261003-v77-match-plan-2pages-70min-callups-theme-fab-fix-20261008-v80-lotes-151-1050-1285-ejercicios-audio-player';
 const BOARD_PARTS = [
   './assets/exercise-board/part-1.b64',
   './assets/exercise-board/part-2.b64',
@@ -7,6 +7,12 @@ const BOARD_PARTS = [
   './assets/exercise-board/part-4.b64',
 ];
 const ASSETS = [
+  './js/app.js?v=20261208-firebase-1',
+  './js/auth-manager.js?v=20261208-firebase-1', './js/auth-manager.js',
+  './js/supabase-client.js?v=20261208-firebase-1', './js/supabase-client.js',
+  './js/firebase-model.js', './js/firebase-cloud-store.js', './js/firebase-browser.js',
+  './js/firebase-config.js', './js/local-pin.js', './js/firebase-runtime.js', './js/worker-features.js',
+  './vendor/firebase/firebase-app.js', './vendor/firebase/firebase-auth.js', './vendor/firebase/firebase-firestore.js',
   './js/app.js?v=20261121-player-delete-1',
   './js/db.js?v=20261121-player-delete-1',
   './js/player-data-sync.js?v=20261121-player-delete-1',
@@ -111,7 +117,6 @@ const ASSETS = [
   './js/modo-campo-directo.js', './js/modo-campo-directo.js?v=4', './js/modo-campo-identity-exercises.js', './js/modo-campo-identity-exercises.js?v=2', './js/modo-campo-theme-parity.js', './js/modo-campo-theme-parity.js?v=1', './js/modo-campo-actions.js', './js/modo-campo-actions.js?v=2', './js/modo-campo-integration.js', './js/modo-campo-integration.js?v=1', './js/session-reorder-ui.js', './js/session-reorder-ui.js?v=3', './js/detail-badge-runtime-fix.js', './js/detail-badge-runtime-fix.js?v=3', './js/session-editor-usability.js', './js/session-editor-usability.js?v=1', './js/custom-exercise-persistence.js', './js/custom-exercise-persistence.js?v=1', './js/exercise-content-quality.js', './js/exercise-content-quality.js?v=1', './js/exercise-vocabulary-ui.js', './js/exercise-vocabulary-ui.js?v=1', './js/exercise-content-audit.js', './js/exercise-content-audit.js?v=1',
   './library-v2/data/catalog.json', './library-v2/data/catalog-data.js',
   ...BOARD_PARTS,
-  './vendor/supabase.js',
   './vendor/html2canvas.min.js',
   './vendor/jspdf.umd.min.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-192.svg', './icons/icon-512.svg', './icons/escudo.png',
